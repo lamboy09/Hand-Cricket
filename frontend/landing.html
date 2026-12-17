@@ -65,7 +65,7 @@
     <a class="game-card chop-card" href="chopsticks.html" aria-label="Play Hand Chopsticks">
       <div class="game-card-top">
         <span class="game-tag">GAME 03</span>
-        <span class="game-status">VS AI</span>
+        <span class="game-status">WIP · VS AI</span>
       </div>
       <div class="game-visual chop-visual" aria-hidden="true">
         <span class="chop-visual-hand"><b>1</b><small>FINGER</small></span>
@@ -90,5 +90,18 @@
   </footer>
 </main>
 
+<div class="chop-warning-backdrop hidden" id="chopWarning" role="dialog" aria-modal="true" aria-labelledby="chopWarningTitle" aria-describedby="chopWarningDesc">
+  <div class="chop-warning-card">
+    <span class="chop-warning-kicker">⚠ WORK IN PROGRESS</span>
+    <h2 id="chopWarningTitle">HAND CHOPSTICKS IS STILL IN DEVELOPMENT</h2>
+    <p id="chopWarningDesc">You can play it now, but the game isn't perfect yet — especially video/camera gesture detection, which may miss or misread your hand. Manual controls work reliably if the camera doesn't cooperate.</p>
+    <div class="chop-warning-actions">
+      <button type="button" class="chop-warning-back" id="chopWarningBack">GO BACK</button>
+      <a class="chop-warning-continue" id="chopWarningContinue" href="chopsticks.html">CONTINUE TO GAME →</a>
+    </div>
+  </div>
+</div>
+
+<script src="js/landing.js"></script>
 </body>
 </html>

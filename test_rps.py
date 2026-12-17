@@ -561,8 +561,13 @@ def test_landing_and_game_pages_wiring():
     assert 'href="rps.html"' in landing
     assert "HAND CRICKET" in landing and "ROCK PAPER SCISSORS" in landing
     assert "css/platform.css" in landing
-    # Landing does not load any game/camera scripts.
-    assert "<script" not in landing
+    # Landing loads only the chopsticks warning-gate script, no game/camera scripts.
+    assert 'src="js/landing.js"' in landing
+    for script in ("input-provider.js", "ai-engine.js", "game.js", "ui.js",
+                   "gesture-spec.js", "hand-gestures.js", "camera-input.js", "app.js",
+                   "rps-engine.js", "rps-app.js", "chopsticks-engine.js",
+                   "chopsticks-ai.js", "chopsticks-app.js"):
+        assert f'src="js/{script}"' not in landing
 
     # Hand Cricket keeps its existing scripts, adds only the All Games link.
     for script in ("input-provider.js", "ai-engine.js", "game.js", "ui.js",

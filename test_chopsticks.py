@@ -472,6 +472,96 @@ CAMERA_HARNESS = SYNTH_HAND_JS + textwrap.dedent(r"""
 """)
 
 
+LANDING_HARNESS = textwrap.dedent(r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const results = [];
+    const check = (name, cond) => results.push([name, !!cond]);
+
+    function makeClassList(initial) {
+      const s = new Set(initial || []);
+      return {
+        add: (...c) => c.forEach((x) => s.add(x)),
+        remove: (...c) => c.forEach((x) => s.delete(x)),
+        toggle: (c, force) => {
+          if (force === undefined) { if (s.has(c)) s.delete(c); else s.add(c); }
+          else if (force) s.add(c); else s.delete(c);
+        },
+        contains: (c) => s.has(c),
+      };
+    }
+    const document = { activeElement: null, _listeners: {} };
+    function makeEl(id, initialClasses) {
+      const listeners = {};
+      const el = {
+        id,
+        href: '',
+        classList: makeClassList(initialClasses),
+        addEventListener(t, fn) { (listeners[t] = listeners[t] || []).push(fn); },
+        focus() { document.activeElement = el; },
+        dispatch(t, ev) { (listeners[t] || []).forEach((fn) => fn(ev)); },
+      };
+      return el;
+    }
+    const card = makeEl('chop-card', ['game-card', 'chop-card']);
+    card.href = 'chopsticks.html';
+    const gate = makeEl('chopWarning', ['chop-warning-backdrop', 'hidden']);
+    const backBtn = makeEl('chopWarningBack', ['chop-warning-back']);
+    const continueBtn = makeEl('chopWarningContinue', ['chop-warning-continue']);
+    continueBtn.href = 'chopsticks.html';
+    const byId = { chopWarning: gate, chopWarningBack: backBtn, chopWarningContinue: continueBtn };
+    document.querySelector = (sel) => (sel === '.chop-card' ? card : null);
+    document.getElementById = (id) => byId[id] || null;
+    document.addEventListener = (t, fn) => {
+      (document._listeners[t] = document._listeners[t] || []).push(fn);
+    };
+    document.activeElement = card;
+
+    const sandbox = { window: {}, document, console };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/landing.js', 'utf8'), sandbox);
+
+    function key(k, shiftKey) {
+      const ev = { key: k, shiftKey: !!shiftKey, prevented: false, preventDefault() { this.prevented = true; } };
+      (document._listeners.keydown || []).forEach((fn) => fn(ev));
+      return ev;
+    }
+    function clickCard() {
+      const ev = { prevented: false, preventDefault() { this.prevented = true; } };
+      card.dispatch('click', ev);
+      return ev;
+    }
+
+    check('gate-starts-hidden', gate.classList.contains('hidden'));
+    const ev1 = clickCard();
+    check('card-click-opens-gate-and-blocks-navigation',
+      ev1.prevented === true && !gate.classList.contains('hidden')
+      && document.activeElement === continueBtn);
+    check('continue-link-points-to-game', continueBtn.href === 'chopsticks.html'
+      && card.href === 'chopsticks.html');
+    // Focus trap keeps keyboard focus inside the dialog.
+    const tabEv = key('Tab', false);
+    check('focus-trap-forward', tabEv.prevented && document.activeElement === backBtn);
+    const shiftTabEv = key('Tab', true);
+    check('focus-trap-backward', shiftTabEv.prevented && document.activeElement === continueBtn);
+    // Go Back closes and restores focus.
+    backBtn.dispatch('click', {});
+    check('back-closes-gate-and-restores-focus',
+      gate.classList.contains('hidden') && document.activeElement === card);
+    // Escape closes.
+    clickCard();
+    const escEv = key('Escape', false);
+    check('escape-closes-gate', escEv.prevented && gate.classList.contains('hidden'));
+    // Clicking the backdrop closes; clicking inside does not.
+    clickCard();
+    gate.dispatch('click', { target: backBtn });
+    check('inside-click-keeps-gate-open', !gate.classList.contains('hidden'));
+    gate.dispatch('click', { target: gate });
+    check('backdrop-click-closes-gate', gate.classList.contains('hidden'));
+
+    console.log(JSON.stringify(results));
+""")
+
 APP_HARNESS = textwrap.dedent(r"""
     const fs = require('fs');
     const vm = require('vm');
@@ -1131,6 +1221,10 @@ def test_chopsticks_ai_strategy_rules_and_complete_matches():
     _run_node(AI_HARNESS)
 
 
+def test_chopsticks_landing_warning_gate():
+    _run_node(LANDING_HARNESS)
+
+
 def test_chopsticks_app_manual_and_camera_flow():
     _run_node(APP_HARNESS)
 
@@ -1142,14 +1236,33 @@ def test_chopsticks_page_landing_and_routes_wiring():
     rps = (frontend / "rps.html").read_text(encoding="utf-8")
     cricket = (frontend / "index.html").read_text(encoding="utf-8")
 
-    # Landing offers all three games and no scripts.
+    # Landing offers all three games; only the warning-gate script is loaded.
     assert 'href="index.html"' in landing
     assert 'href="rps.html"' in landing
     assert 'href="chopsticks.html"' in landing
     assert "HAND CRICKET" in landing and "ROCK PAPER SCISSORS" in landing
     assert "HAND CHOPSTICKS" in landing
     assert "THREE GAMES" in landing
-    assert "<script" not in landing
+    assert 'src="js/landing.js"' in landing
+    for script in ("app.js", "game.js", "ai-engine.js", "input-provider.js",
+                   "rps-engine.js", "rps-app.js", "chopsticks-engine.js",
+                   "chopsticks-ai.js", "chopsticks-app.js"):
+        assert f'src="js/{script}"' not in landing
+
+    # Hand Chopsticks is behind an in-development warning gate on the landing page.
+    for gate_id in ("chopWarning", "chopWarningTitle", "chopWarningDesc",
+                    "chopWarningBack", "chopWarningContinue"):
+        assert f'id="{gate_id}"' in landing
+    assert 'class="game-card chop-card" href="chopsticks.html"' in landing
+    assert 'id="chopWarningContinue" href="chopsticks.html"' in landing
+    assert "WORK IN PROGRESS" in landing
+    assert "STILL IN DEVELOPMENT" in landing
+    assert "video/camera" in landing
+    assert "GO BACK" in landing and "CONTINUE TO GAME" in landing
+    assert "WIP · VS AI" in landing
+    # Chopsticks page itself also carries the development notice.
+    assert "chop-wip" in chop and "WORK IN PROGRESS" in chop
+    assert "still in development" in chop
 
     # Chopsticks page reuses shared MediaPipe pipeline + independent engine/AI/app.
     for script in ("gesture-spec.js", "hand-gestures.js", "camera-input.js",
@@ -1211,7 +1324,7 @@ def test_chopsticks_flask_routes_and_vercel_rewrite():
     assert b"HAND CHOPSTICKS" in page.data
     for path in ("/js/chopsticks-engine.js", "/js/chopsticks-ai.js",
                  "/js/chopsticks-gesture.js", "/js/chopsticks-app.js",
-                 "/css/platform.css"):
+                 "/js/landing.js", "/css/platform.css"):
         assert client.get(path).status_code == 200
     landing = client.get("/")
     assert b"chopsticks.html" in landing.data
