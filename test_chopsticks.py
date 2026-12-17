@@ -1,6 +1,7 @@
 """Tests for Hand Chopsticks: rules engine, strict gesture validation,
 shared camera pipeline strict mode, UI flow, and static/Flask wiring."""
 import json
+import re
 import subprocess
 import textwrap
 from pathlib import Path
@@ -514,7 +515,7 @@ APP_HARNESS = textwrap.dedent(r"""
       count.textContent = '1';
       const state = makeEl(id + '-state');
       state.textContent = 'ACTIVE';
-      const pips = [0, 1, 2, 3].map(() => makeEl(id + '-pip'));
+      const pips = [0, 1, 2, 3, 4].map(() => makeEl(id + '-pip'));
       el._q = { '.chop-hand-count': count, '.chop-hand-state': state };
       el._qa = { '.chop-hand-fingers i': pips };
       el._count = count;
@@ -595,6 +596,7 @@ APP_HARNESS = textwrap.dedent(r"""
     const clickHand = (p, i) => hand(p, i).click();
     const cls = (el, c) => el.classList.contains(c);
     const activeDom = (p) => [0, 1].filter((i) => cls(hand(p, i), 'active'));
+    const allPipsOn = (h) => h._pips.length === 5 && h._pips.every((p) => cls(p, 'on'));
     const EXACT = 'Invalid Hand Gesture. Please show a clear hand.';
 
     function playMatch(policy) {
@@ -627,7 +629,8 @@ APP_HARNESS = textwrap.dedent(r"""
       check('initial-hands', hands.every((h) => h._count.textContent === '1'
         && h._state.textContent === 'ACTIVE' && cls(h, 'active')
         && !cls(h, 'eliminated') && cls(h._pips[0], 'on')
-        && !cls(h._pips[1], 'on') && !cls(h._pips[2], 'on') && !cls(h._pips[3], 'on')));
+        && !cls(h._pips[1], 'on') && !cls(h._pips[2], 'on')
+        && !cls(h._pips[3], 'on') && !cls(h._pips[4], 'on')));
       check('initial-selectable', cls(hand('p1', 0), 'selectable')
         && cls(hand('p1', 1), 'selectable')
         && !cls(hand('p2', 0), 'selectable') && !cls(hand('p2', 1), 'selectable')
@@ -666,7 +669,8 @@ APP_HARNESS = textwrap.dedent(r"""
       clickHand('p2', 0);
       check('human-move-applied', hand('p2', 0)._count.textContent === '2'
         && cls(hand('p2', 0)._pips[0], 'on') && cls(hand('p2', 0)._pips[1], 'on')
-        && !cls(hand('p2', 0)._pips[2], 'on')
+        && !cls(hand('p2', 0)._pips[2], 'on') && !cls(hand('p2', 0)._pips[3], 'on')
+        && !cls(hand('p2', 0)._pips[4], 'on')
         && byId.chopHistory.children.length === 1
         && byId.chopHistory.children[0].textContent.startsWith('#1  YOU HAND 1')
         && byId.chopHistory.children[0].textContent.includes('1 + 1 = 2')
@@ -834,6 +838,9 @@ APP_HARNESS = textwrap.dedent(r"""
       check('human-win-eliminated-both-ai-hands',
         !cls(hand('p2', 0), 'active') && !cls(hand('p2', 1), 'active')
         && cls(hand('p2', 0), 'eliminated') && cls(hand('p2', 1), 'eliminated'));
+      check('eliminated-hands-show-five-pips',
+        [0, 1].every((i) => allPipsOn(hand('p2', i))
+          && Number(hand('p2', i)._count.textContent) >= 5));
       clickHand('p1', 0);
       check('post-win-click-rejected',
         byId.chopMessage.textContent.includes('Game over')
@@ -860,6 +867,9 @@ APP_HARNESS = textwrap.dedent(r"""
       check('ai-win-eliminated-both-human-hands',
         !cls(hand('p1', 0), 'active') && !cls(hand('p1', 1), 'active')
         && cls(hand('p1', 0), 'eliminated') && cls(hand('p1', 1), 'eliminated'));
+      check('ai-win-eliminated-hands-show-five-pips',
+        [0, 1].every((i) => allPipsOn(hand('p1', i))
+          && Number(hand('p1', i)._count.textContent) >= 5));
 
       console.log(JSON.stringify(results));
     })().catch((e) => { console.error(e); process.exit(1); });
@@ -1167,6 +1177,11 @@ def test_chopsticks_page_landing_and_routes_wiring():
             assert f'id="chop{player.upper()}H{index}"' in chop
             assert f'data-player="{player}" data-hand="{index}"' in chop
     assert "Invalid Hand Gesture. Please show a clear hand." in chop
+    # Five pip slots per hand so an eliminated hand (count 5) shows all five.
+    pip_blocks = re.findall(
+        r'<span class="chop-hand-fingers" aria-hidden="true">(.*?)</span>', chop, re.S)
+    assert len(pip_blocks) == 4
+    assert all(block.count("<i></i>") == 5 for block in pip_blocks)
     assert "getUserMedia" not in chop
     assert "NEW GAME" in chop and "RESTART" in chop
 

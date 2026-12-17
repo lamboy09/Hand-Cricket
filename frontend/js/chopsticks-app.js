@@ -107,8 +107,9 @@
     const stateEl = el.querySelector('.chop-hand-state');
     if (stateEl) stateEl.textContent = active ? 'ACTIVE' : 'ELIMINATED';
     const pips = el.querySelectorAll('.chop-hand-fingers i');
+    const shown = Math.min(hand.count, pips.length);
     for (let i = 0; i < pips.length; i += 1) {
-      pips[i].classList.toggle('on', active && i < hand.count);
+      pips[i].classList.toggle('on', i < shown);
     }
   }
 
