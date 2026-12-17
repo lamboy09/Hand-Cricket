@@ -102,7 +102,7 @@
   background:rgba(6,11,20,.55);font-family:var(--mono);font-size:34px;font-weight:800;color:var(--muted)}
 .rps-move-card.you .rps-move-icon{border-color:rgba(125,249,255,.25)}
 .rps-move-card.cpu .rps-move-icon{border-color:rgba(251,191,36,.22)}
-.rps-move-icon img{width:68px;height:68px}
+.rps-move-icon svg{width:68px;height:68px;display:block}
 .rps-move-name{font-family:var(--mono);font-size:12px;letter-spacing:1.6px;color:var(--txt)}
 
 .rps-round-result{display:flex;align-items:center;justify-content:center;text-align:center;min-width:0;padding:12px;
@@ -163,7 +163,7 @@
   .rps-round-result{order:3;min-height:52px}
   .rps-move-card{min-height:118px;flex-direction:row;justify-content:center;gap:14px;padding:12px}
   .rps-move-icon{width:66px;height:66px}
-  .rps-move-icon img{width:46px;height:46px}
+  .rps-move-icon svg{width:46px;height:46px}
   .rps-buttons{gap:8px}
   .rps-btn{min-height:104px;padding:12px 6px}
   .rps-btn img{width:38px;height:38px}
