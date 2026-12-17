@@ -63,6 +63,10 @@
     sink: null, // {provide(n)} — the SAME sink the pad buttons use
     isAccepting: null, // game-owned gate: may we submit right now?
     onConfirm: null, // UI feedback hook (never load-bearing)
+    strict: false, // optional strict per-game validation mode (Hand Chopsticks)
+    validator: null, // strict mode: (landmarks, handCount) -> {ok, value, reason}
+    onInvalid: null, // strict mode: feedback hook(reason|null)
+    lastValue: null, // strict mode: value locked in waiting-release
   };
 
   // ---------- tiny DOM layer (cached; camera ticks must not thrash) ----------
@@ -222,6 +226,7 @@
   function toReady() {
     state.phase = 'ready';
     state.absentCount = 0;
+    state.lastValue = null;
     resetBuffer();
     setLine('camHandStatus', 'Show your hand');
     setLine('camGestureStatus', 'Seen: •');
@@ -320,6 +325,154 @@
     if (!hasErr) setLine('camConfirmStatus', 'Ready');
   }
 
+  // ---------- strict per-game validation mode (Hand Chopsticks) ----------
+  // Same camera, MediaPipe instance, overlay and release locking as the
+  // default path. Strict mode additionally:
+  //   - asks MediaPipe for up to 2 hands so multiple hands can be rejected
+  //   - runs the game-owned validator on every frame (no guessed counts)
+  //   - requires NEED_STABLE consecutive valid identical frames (no null skip)
+  //   - locks after a selection until the hand leaves OR changes gesture
+  function notifyInvalid(reason) {
+    if (typeof state.onInvalid === 'function') {
+      try { state.onInvalid(reason || null); } catch (e) {}
+    }
+  }
+  function strictStable() {
+    if (state.buffer.length < NEED_STABLE) return null;
+    var cand = state.buffer[state.buffer.length - 1];
+    for (var i = state.buffer.length - NEED_STABLE; i < state.buffer.length; i++) {
+      if (state.buffer[i] !== cand) return null;
+    }
+    return cand;
+  }
+  function strictStreak() {
+    if (!state.buffer.length) return { value: null, count: 0 };
+    var v = state.buffer[state.buffer.length - 1];
+    var c = 0;
+    for (var i = state.buffer.length - 1; i >= 0; i--) {
+      if (state.buffer[i] === v) c++;
+      else break;
+    }
+    return { value: v, count: Math.min(c, NEED_STABLE) };
+  }
+  function strictConfirm(value) {
+    setLine('camConfirmStatus', 'Move locked');
+    setProgress(NEED_STABLE, NEED_STABLE);
+    state.phase = 'waiting-release';
+    state.absentCount = 0;
+    state.lastValue = value;
+    resetBuffer();
+    if (state.sink && typeof state.sink.provide === 'function') {
+      try { state.sink.provide(value); } catch (e) { /* manual controls still work */ }
+      try {
+        if (typeof state.onConfirm === 'function') state.onConfirm(value);
+      } catch (e) { /* feedback must never break input */ }
+    }
+  }
+  function validateStrict(landmarks, handCount) {
+    if (!state.validator) return { ok: false, reason: 'unavailable' };
+    var r;
+    try { r = state.validator(landmarks, handCount); } catch (e) { r = null; }
+    if (!r || !r.ok) return (r && typeof r === 'object') ? r : { ok: false, reason: 'invalid' };
+    if (r.value === null || r.value === undefined) return { ok: false, reason: 'invalid' };
+    return { ok: true, value: r.value };
+  }
+  function onStrictResult(hands) {
+    var count = hands ? hands.length : 0;
+
+    if (count > 1) {
+      state.absentCount = 0;
+      resetBuffer();
+      drawSkeleton(null, hands[0] || null);
+      setProgress(0, NEED_STABLE);
+      setLine('camHandStatus', 'Multiple hands detected');
+      setLine('camGestureStatus', 'Seen: •');
+      setLine('camConfirmStatus', 'Show one hand only');
+      notifyInvalid('multiple-hands');
+      return;
+    }
+
+    if (count === 0) {
+      resetBuffer();
+      drawSkeleton(null, null);
+      setProgress(0, NEED_STABLE);
+      notifyInvalid(null);
+      if (state.phase === 'waiting-release') {
+        state.absentCount += 1;
+        if (state.absentCount >= ABSENT_TO_RELEASE) {
+          toReady();
+        } else {
+          setLine('camHandStatus', 'Show your hand');
+          setLine('camGestureStatus', 'Seen: •');
+          setLine('camConfirmStatus', 'Remove your hand');
+        }
+        return;
+      }
+      state.phase = 'ready';
+      setLine('camHandStatus', 'Show your hand');
+      setLine('camGestureStatus', 'Seen: •');
+      var err = el('camError');
+      var hasErr = err && !err.classList.contains('hidden');
+      if (!hasErr) setLine('camConfirmStatus', 'Ready');
+      return;
+    }
+
+    var landmarks = hands[0];
+    state.absentCount = 0;
+    drawSkeleton(null, landmarks);
+    var res = validateStrict(landmarks, 1);
+    if (!res.ok) {
+      resetBuffer();
+      setProgress(0, NEED_STABLE);
+      setLine('camHandStatus', 'Hand found');
+      setLine('camGestureStatus', 'Seen: •');
+      setLine('camConfirmStatus', 'Invalid gesture');
+      notifyInvalid(res.reason || 'invalid');
+      return;
+    }
+
+    var value = res.value;
+    notifyInvalid(null);
+    setLine('camHandStatus', 'Hand found');
+    setLine('camGestureStatus', 'Seen: ' + value);
+
+    if (state.phase === 'waiting-release') {
+      if (value === state.lastValue) {
+        resetBuffer();
+        setProgress(0, NEED_STABLE);
+        setLine('camConfirmStatus', 'Remove or change gesture');
+        return;
+      }
+      // Gesture changed: require the new value stable before the next move.
+      state.phase = 'tracking';
+      resetBuffer();
+    }
+
+    if (state.suspended) {
+      resetBuffer();
+      setLine('camConfirmStatus', 'Hold on…');
+      return;
+    }
+
+    state.phase = 'tracking';
+    pushReading(value);
+    var streak = strictStreak();
+    setProgress(streak.count, NEED_STABLE);
+    var stable = strictStable();
+    if (stable === null) {
+      setLine('camConfirmStatus', 'Hold steady…');
+      return;
+    }
+    var accept = true;
+    try { accept = state.isAccepting ? state.isAccepting() : true; } catch (e) { accept = false; }
+    if (!accept) {
+      setLine('camConfirmStatus', 'Hold on…');
+      resetBuffer();
+      return;
+    }
+    strictConfirm(stable);
+  }
+
   // ---------- step 5: frame pump (one frame inside MediaPipe at a time) ----------
   function loop() {
     if (!state.active) return;
@@ -359,6 +512,10 @@
   function stop() {
     state.active = false;
     state.starting = false;
+    state.strict = false;
+    state.validator = null;
+    state.onInvalid = null;
+    state.lastValue = null;
     // Invalidate any start() still awaiting permission, script, or first
     // frames: its continuations die silently instead of leaking a second
     // stream/loop behind closed UI.
@@ -441,6 +598,12 @@
     state.sink = opts.sink || null;
     state.isAccepting = typeof opts.isAccepting === 'function' ? opts.isAccepting : function () { return true; };
     state.onConfirm = typeof opts.onConfirm === 'function' ? opts.onConfirm : null;
+    state.strict = !!opts.strict;
+    state.validator = typeof opts.validate === 'function' ? opts.validate : null;
+    state.onInvalid = typeof opts.onInvalid === 'function' ? opts.onInvalid : null;
+    state.lastValue = null;
+    var maxHands = (typeof opts.maxHands === 'number' && opts.maxHands > 0)
+      ? Math.floor(opts.maxHands) : MAX_HANDS;
 
     return loadHandsScript().then(function () {
       if (isStale()) throw staleError();
@@ -482,7 +645,7 @@
           locateFile: function (f) { return HANDS_LOCATE + f; },
         });
         hands.setOptions({
-          maxNumHands: MAX_HANDS,
+          maxNumHands: maxHands,
           modelComplexity: MODEL_COMPLEXITY,
           minDetectionConfidence: MIN_DETECT,
           minTrackingConfidence: MIN_TRACK,
@@ -490,7 +653,11 @@
         hands.onResults(function (res) {
           fitCanvas();
           var list = res && res.multiHandLandmarks;
-          onHandResult(list && list.length ? list[0] : null);
+          if (state.strict) {
+            onStrictResult(list || []);
+          } else {
+            onHandResult(list && list.length ? list[0] : null);
+          }
         });
         state.hands = hands;
         state.active = true;

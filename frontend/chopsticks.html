@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hand Chopsticks — Hand Cricket Arcade</title>
+<link rel="stylesheet" href="css/style.css" />
+<link rel="stylesheet" href="css/platform.css" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;700;800&display=swap" rel="stylesheet">
+</head>
+<body class="chopsticks-body">
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="bg-glow" aria-hidden="true"></div>
+
+<div class="site-strip">
+  <a class="site-back" href="landing.html"><span class="site-back-arrow" aria-hidden="true">←</span> ALL GAMES</a>
+</div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">HC</div>
+    <div>
+      <div class="brand-title">HAND CHOPSTICKS</div>
+      <div class="brand-sub">LOCAL 2 PLAYER · ELIMINATE BOTH HANDS</div>
+    </div>
+  </div>
+  <div class="phase-pill" id="chopPhase">P1 TURN</div>
+</header>
+
+<main class="chop-shell">
+  <section class="chop-intro">
+    <span class="kicker">TWO-PLAYER FINGER DUEL</span>
+    <h1>HAND CHOPSTICKS</h1>
+    <p>Pick one of your active hands, then tap an active opponent hand. Add your fingers to theirs — reach 5 or more and that hand is eliminated.</p>
+  </section>
+
+  <section class="chop-statusbar" aria-label="Turn and instructions">
+    <div class="chop-turn" id="chopTurn" aria-live="polite">PLAYER 1'S TURN</div>
+    <div class="chop-prompt" id="chopPrompt" aria-live="polite">PLAYER 1: select one of your active hands.</div>
+    <div class="chop-message" id="chopMessage" role="status"></div>
+  </section>
+
+  <section class="chop-arena" aria-label="Hand Chopsticks arena">
+    <section class="chop-player p1" id="chopP1" data-player="p1" aria-label="Player 1 hands">
+      <div class="chop-player-head">
+        <h2>PLAYER 1</h2>
+        <span class="chop-player-tag">P1</span>
+      </div>
+      <div class="chop-hands">
+        <button class="chop-hand" id="chopP1H0" data-player="p1" data-hand="0" type="button" aria-pressed="false">
+          <span class="chop-hand-label">HAND 1</span>
+          <span class="chop-hand-fingers" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="chop-hand-count">1</span>
+          <span class="chop-hand-state">ACTIVE</span>
+        </button>
+        <button class="chop-hand" id="chopP1H1" data-player="p1" data-hand="1" type="button" aria-pressed="false">
+          <span class="chop-hand-label">HAND 2</span>
+          <span class="chop-hand-fingers" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="chop-hand-count">1</span>
+          <span class="chop-hand-state">ACTIVE</span>
+        </button>
+      </div>
+    </section>
+
+    <div class="chop-vs" aria-hidden="true">VS</div>
+
+    <section class="chop-player p2" id="chopP2" data-player="p2" aria-label="Player 2 hands">
+      <div class="chop-player-head">
+        <h2>PLAYER 2</h2>
+        <span class="chop-player-tag">P2</span>
+      </div>
+      <div class="chop-hands">
+        <button class="chop-hand" id="chopP2H0" data-player="p2" data-hand="0" type="button" aria-pressed="false">
+          <span class="chop-hand-label">HAND 1</span>
+          <span class="chop-hand-fingers" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="chop-hand-count">1</span>
+          <span class="chop-hand-state">ACTIVE</span>
+        </button>
+        <button class="chop-hand" id="chopP2H1" data-player="p2" data-hand="1" type="button" aria-pressed="false">
+          <span class="chop-hand-label">HAND 2</span>
+          <span class="chop-hand-fingers" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="chop-hand-count">1</span>
+          <span class="chop-hand-state">ACTIVE</span>
+        </button>
+      </div>
+    </section>
+  </section>
+
+  <section class="chop-banner hidden" id="chopResultBanner" aria-live="polite">
+    <p id="chopResultText">PLAYER 1 WINS!</p>
+  </section>
+
+  <section class="chop-controls" aria-label="Game controls">
+    <div class="chop-controls-head">
+      <h3>CONTROLS</h3>
+      <span>MANUAL ALWAYS AVAILABLE</span>
+    </div>
+    <div class="chop-control-row">
+      <button class="btn primary big chop-cam-btn" id="btnChopCamera" type="button">PLAY WITH CAMERA</button>
+      <button class="btn ghost big" id="btnChopNew" type="button">NEW GAME</button>
+      <button class="btn ghost big" id="btnChopRestart" type="button">RESTART</button>
+      <a class="btn ghost big chop-link-btn" href="landing.html">RETURN TO GAME SELECTION</a>
+    </div>
+    <p class="chop-gesture-legend">CAMERA: 1 FINGER (INDEX ONLY) = HAND 1 · 2 FINGERS (INDEX + MIDDLE) = HAND 2</p>
+  </section>
+
+  <section id="chopCamPanel" class="cam-panel chop-cam-panel hidden" aria-label="Camera mode">
+    <div class="cam-top">
+      <div class="cam-title">Camera Mode</div>
+      <button id="btnChopCamBack" class="btn ghost small" type="button">Back to Manual Controls</button>
+    </div>
+    <p class="chop-cam-step" id="chopCamStep">STEP 1 · Show 1 finger for Hand 1 or 2 fingers for Hand 2</p>
+    <div class="cam-body">
+      <div class="cam-video-wrap">
+        <video id="camVideo" playsinline muted></video>
+        <canvas id="camOverlay"></canvas>
+      </div>
+      <div class="cam-status">
+        <div id="camHandStatus" class="cam-line">Show your hand</div>
+        <div id="camGestureStatus" class="cam-line big">Seen: •</div>
+        <div class="cam-progress"><div id="camConfirmFill"></div></div>
+        <div id="camConfirmStatus" class="cam-line muted">Ready</div>
+        <div id="camError" class="cam-error hidden"></div>
+      </div>
+    </div>
+    <div id="chopInvalid" class="chop-invalid hidden" role="alert">Invalid Hand Gesture. Please show a clear hand.</div>
+    <p class="chop-gesture-legend">Show one hand only · keep fingers clear and steady · lower your hand or change gesture before the next selection</p>
+  </section>
+
+  <section class="chop-history-panel" aria-label="Move history">
+    <div class="chop-controls-head">
+      <h3>MOVE HISTORY</h3>
+      <span>LAST MOVES</span>
+    </div>
+    <ol id="chopHistory" class="chop-history">
+      <li class="chop-history-empty">No moves yet.</li>
+    </ol>
+  </section>
+
+  <p class="chop-rules">Each hand starts at 1 finger · Attack adds your hand to an opponent hand · 5 or more eliminates that hand · First player to eliminate both opponent hands wins.</p>
+</main>
+
+<footer class="brand-foot" aria-label="Site credit">
+  <p class="foot-dev">Developed by Sri mokshith Sai</p>
+  <p class="foot-privacy"><a class="privacy-link" href="privacy.html">Privacy Policy</a></p>
+</footer>
+
+<script src="js/gesture-spec.js"></script>
+<script src="js/hand-gestures.js"></script>
+<script src="js/camera-input.js"></script>
+<script src="js/chopsticks-engine.js"></script>
+<script src="js/chopsticks-gesture.js"></script>
+<script src="js/chopsticks-app.js"></script>
+</body>
+</html>

@@ -1,0 +1,867 @@
+"""Tests for Hand Chopsticks: rules engine, strict gesture validation,
+shared camera pipeline strict mode, UI flow, and static/Flask wiring."""
+import json
+import subprocess
+import textwrap
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+
+
+SYNTH_HAND_JS = r"""
+    // Deterministic 21-landmark synthetic hands matching HCSpec geometry.
+    function makeHand(open) {
+      const L = new Array(21);
+      const P = (x, y, z) => ({ x, y, z: z || 0 });
+      L[0] = P(0, 0, 0); // wrist
+      L[5] = P(-0.35, -0.9, 0);
+      L[9] = P(0, -1, 0);
+      L[13] = P(0.3, -0.9, 0);
+      L[17] = P(0.55, -0.78, 0);
+      function setFinger(mcpIdx, mcp, isOpen, openPts, foldPts) {
+        const pts = isOpen ? openPts : foldPts;
+        L[mcpIdx] = mcp;
+        L[mcpIdx + 1] = pts[0];
+        L[mcpIdx + 2] = pts[1];
+        L[mcpIdx + 3] = pts[2];
+      }
+      setFinger(5, L[5], !!open.index,
+        [P(-0.35, -1.15), P(-0.35, -1.38), P(-0.35, -1.58)],
+        [P(-0.35, -1.12), P(-0.35, -0.95), P(-0.35, -0.82)]);
+      setFinger(9, L[9], !!open.middle,
+        [P(0, -1.26), P(0, -1.5), P(0, -1.72)],
+        [P(0, -1.22), P(0, -1.05), P(0, -0.92)]);
+      setFinger(13, L[13], !!open.ring,
+        [P(0.3, -1.15), P(0.3, -1.38), P(0.3, -1.58)],
+        [P(0.3, -1.12), P(0.3, -0.95), P(0.3, -0.82)]);
+      setFinger(17, L[17], !!open.pinky,
+        [P(0.58, -1.02), P(0.6, -1.25), P(0.62, -1.45)],
+        [P(0.55, -1.0), P(0.55, -0.86), P(0.55, -0.76)]);
+      if (open.thumb) {
+        L[1] = P(-0.2, -0.25, 0);
+        L[2] = P(-0.45, -0.3, 0);
+        L[3] = P(-0.7, -0.38, 0);
+        L[4] = P(-0.95, -0.46, 0);
+      } else {
+        L[1] = P(-0.22, -0.3, 0);
+        L[2] = P(-0.38, -0.42, 0);
+        L[3] = P(-0.28, -0.55, 0);
+        L[4] = P(-0.12, -0.62, 0);
+      }
+      return L;
+    }
+"""
+
+
+ENGINE_HARNESS = textwrap.dedent(r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const sandbox = { window: {}, console };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-engine.js', 'utf8'), sandbox);
+    const E = sandbox.window.HCChopsticksEngine;
+    const results = [];
+    const check = (name, cond) => results.push([name, !!cond]);
+
+    const g = E.createGame();
+    check('initial-state', g.turn === 'p1' && g.phase === 'select-attack'
+      && g.selectedAttack === null && g.winner === null
+      && g.history.length === 0 && g.moveNumber === 0);
+    check('constants', E.PLAYERS.join(',') === 'p1,p2' && E.HAND_COUNT === 2 && E.ELIMINATE_AT === 5);
+    check('initial-hands', g.hands.p1.every((h) => h.count === 1 && h.active)
+      && g.hands.p2.every((h) => h.count === 1 && h.active));
+    check('other-player', E.otherPlayer('p1') === 'p2' && E.otherPlayer('p2') === 'p1'
+      && E.otherPlayer('x') === null);
+    check('active-hands-initial', JSON.stringify(E.activeHands(g, 'p1')) === '[0,1]');
+
+    // Invalid attacker indexes never change state.
+    for (const bad of [-1, 2, 3, '0', null, undefined, 1.5, NaN]) {
+      const r = E.selectAttacker(g, bad);
+      check('bad-attacker-' + String(bad), !r.ok && r.reason === 'invalid-hand');
+    }
+    check('target-without-attacker', !E.selectTarget(g, 0).ok
+      && E.selectTarget(g, 0).reason === 'no-attacker');
+    check('cancel-wrong-phase', !E.cancelSelection(g).ok
+      && E.cancelSelection(g).reason === 'wrong-phase');
+
+    const sel = E.selectAttacker(g, 0);
+    check('select-attacker', sel.ok && sel.state.phase === 'select-target'
+      && sel.state.selectedAttack === 0 && sel.state.turn === 'p1');
+    check('select-immutable', g.phase === 'select-attack' && g.selectedAttack === null);
+    check('select-attacker-wrong-phase', !E.selectAttacker(sel.state, 1).ok
+      && E.selectAttacker(sel.state, 1).reason === 'wrong-phase');
+    const cancel = E.cancelSelection(sel.state);
+    check('cancel-selection', cancel.ok && cancel.state.phase === 'select-attack'
+      && cancel.state.selectedAttack === null);
+
+    // Normal move: immutability, addition, turn switch, history.
+    const m1 = E.applyMove(g, 0, 0);
+    check('move1-state', m1.ok && m1.state.hands.p2[0].count === 2
+      && m1.state.hands.p2[0].active && m1.state.turn === 'p2'
+      && m1.state.phase === 'select-attack' && m1.state.moveNumber === 1
+      && m1.state.history.length === 1);
+    check('move1-outcome', m1.outcome.attackerPlayer === 'p1'
+      && m1.outcome.defenderPlayer === 'p2' && m1.outcome.attackerHand === 0
+      && m1.outcome.attackerCount === 1 && m1.outcome.targetHand === 0
+      && m1.outcome.targetBefore === 1 && m1.outcome.targetAfter === 2
+      && !m1.outcome.eliminated && m1.outcome.winner === null);
+    check('move1-immutable', g.hands.p2[0].count === 1 && g.turn === 'p1'
+      && g.history.length === 0);
+
+    // Full Player 1 win path with an eliminated hand.
+    let s = E.applyMove(g, 0, 0).state; // p1 H1 -> p2 H1: p2 (2,1)
+    s = E.applyMove(s, 0, 0).state;     // p2 H1(2) -> p1 H1: p1 (3,1)
+    s = E.applyMove(s, 0, 0).state;     // p1 H1(3) -> p2 H1: p2 (5 elim,1)
+    check('elimination-state', s.hands.p2[0].count === 5
+      && s.hands.p2[0].active === false && s.hands.p2[1].active === true
+      && s.turn === 'p2' && JSON.stringify(E.activeHands(s, 'p2')) === '[1]');
+    check('eliminated-attacker-rejected', !E.selectAttacker(s, 0).ok
+      && E.selectAttacker(s, 0).reason === 'inactive-hand');
+
+    const sel2 = E.selectAttacker(s, 1);
+    check('select-active-p2', sel2.ok && sel2.state.selectedAttack === 1);
+    for (const badTarget of [-1, 2, '0', null, undefined, 1.5, NaN]) {
+      const r = E.selectTarget(sel2.state, badTarget);
+      check('bad-target-' + String(badTarget), !r.ok && r.reason === 'invalid-hand');
+    }
+
+    const m4 = E.selectTarget(sel2.state, 0); // p2 H2(1) -> p1 H1: p1 (4,1)
+    check('move4', m4.ok && m4.state.hands.p1[0].count === 4
+      && m4.state.hands.p1[0].active && m4.state.turn === 'p1'
+      && m4.state.moveNumber === 4);
+
+    const selWin = E.selectAttacker(m4.state, 0);
+    check('eliminated-target-rejected-now', !E.selectTarget(selWin.state, 0).ok
+      && E.selectTarget(selWin.state, 0).reason === 'inactive-hand');
+
+    const m5 = E.selectTarget(selWin.state, 1); // p1 H1(4) -> p2 H2(1): elim, win
+    check('p1-win', m5.ok && m5.outcome.eliminated && m5.outcome.winner === 'p1'
+      && m5.state.winner === 'p1' && m5.state.phase === 'over'
+      && m5.state.selectedAttack === null);
+    check('p1-win-both-eliminated', m5.state.hands.p2.every((h) => !h.active)
+      && m5.state.hands.p2[1].count === 5 && m5.state.history.length === 5
+      && m5.state.history[4].eliminated);
+    check('game-over-rejects', !E.selectAttacker(m5.state, 0).ok
+      && E.selectAttacker(m5.state, 0).reason === 'game-over'
+      && !E.cancelSelection(m5.state).ok && !E.selectTarget(m5.state, 0).ok
+      && !E.applyMove(m5.state, 0, 0).ok);
+
+    // Full Player 2 win path (symmetric winner support).
+    let p2g = E.createGame();
+    const seq = [[0, 0], [0, 0], [1, 0], [0, 0], [1, 0], [0, 1]];
+    let seqOk = true;
+    for (const [a, t] of seq) {
+      const r = E.applyMove(p2g, a, t);
+      if (!r.ok) { seqOk = false; break; }
+      p2g = r.state;
+    }
+    check('p2-sequence-ok', seqOk);
+    check('p2-win', p2g.winner === 'p2' && p2g.phase === 'over'
+      && p2g.hands.p1.every((h) => !h.active)
+      && p2g.hands.p1[0].count === 6 && p2g.hands.p1[1].count === 5
+      && p2g.history.length === 6);
+
+    console.log(JSON.stringify(results));
+""")
+
+
+VALIDATOR_HARNESS = SYNTH_HAND_JS + textwrap.dedent(r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const sandbox = { window: {}, console };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/gesture-spec.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/hand-gestures.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-gesture.js', 'utf8'), sandbox);
+    const G = sandbox.window.HCGestures;
+    const V = sandbox.window.HCChopsticksGesture;
+    const results = [];
+    const check = (name, cond) => results.push([name, !!cond]);
+
+    const EXACT = 'Invalid Hand Gesture. Please show a clear hand.';
+    check('invalid-message-exact', V.INVALID_MESSAGE === EXACT);
+    check('allowed-values', JSON.stringify(V.ALLOWED) === '[1,2]');
+
+    const H1 = makeHand({ index: true });
+    const H2 = makeHand({ index: true, middle: true });
+    check('synthetic-1-classifies', G.classifyLandmarks(H1) === 1);
+    check('synthetic-2-classifies', G.classifyLandmarks(H2) === 2);
+
+    const v1 = V.validate(H1, 1);
+    check('gesture-1-accepted', v1.ok && v1.value === 1 && v1.extended === 1
+      && JSON.stringify(v1.fingers) === '[false,true,false,false,false]');
+    const v2 = V.validate(H2, 1);
+    check('gesture-2-accepted', v2.ok && v2.value === 2 && v2.extended === 2
+      && JSON.stringify(v2.fingers) === '[false,true,true,false,false]');
+
+    // Every other 0-10 gesture is rejected, never guessed.
+    const gestureSpecs = {
+      0: {},
+      3: { index: true, middle: true, ring: true },
+      4: { index: true, middle: true, ring: true, pinky: true },
+      5: { thumb: true, index: true, middle: true, ring: true, pinky: true },
+      6: { thumb: true },
+      7: { thumb: true, index: true },
+      8: { thumb: true, index: true, middle: true },
+      9: { thumb: true, pinky: true },
+      10: { thumb: true, index: true, pinky: true },
+    };
+    for (const [n, spec] of Object.entries(gestureSpecs)) {
+      const lm = makeHand(spec);
+      check('synthetic-' + n + '-classifies', G.classifyLandmarks(lm) === Number(n));
+      const r = V.validate(lm, 1);
+      check('gesture-' + n + '-rejected', !r.ok && r.message === EXACT);
+    }
+    check('gesture-3-extra-fingers', V.validate(makeHand(gestureSpecs[3]), 1).reason === 'extra-fingers');
+    check('gesture-4-extra-fingers', V.validate(makeHand(gestureSpecs[4]), 1).reason === 'extra-fingers');
+    check('gesture-5-extra-fingers', V.validate(makeHand(gestureSpecs[5]), 1).reason === 'extra-fingers');
+    check('gesture-8-extra-fingers', V.validate(makeHand(gestureSpecs[8]), 1).reason === 'extra-fingers');
+    check('gesture-10-extra-fingers', V.validate(makeHand(gestureSpecs[10]), 1).reason === 'extra-fingers');
+
+    // Extra / wrong finger combinations: same count but wrong fingers.
+    const wrongCombos = [
+      { index: true, ring: true },
+      { index: true, pinky: true },
+      { index: true, middle: true, pinky: true },
+      { middle: true, ring: true },
+    ];
+    for (const spec of wrongCombos) {
+      const r = V.validate(makeHand(spec), 1);
+      check('wrong-combo-' + Object.keys(spec).join('-') + '-rejected', !r.ok && r.message === EXACT);
+    }
+
+    // Extra finger added to valid 1 or 2 is never promoted into a valid read.
+    check('one-plus-ring-rejected', !V.validate(makeHand({ index: true, ring: true }), 1).ok);
+    check('one-plus-thumb-rejected', !V.validate(makeHand({ thumb: true, index: true }), 1).ok);
+    check('two-plus-ring-rejected', !V.validate(makeHand({ index: true, middle: true, ring: true }), 1).ok);
+    check('two-plus-pinky-rejected', !V.validate(makeHand({ index: true, middle: true, pinky: true }), 1).ok);
+
+    // Partially folded / ambiguous fingers and thumb are rejected.
+    const ambIndex = makeHand({ index: true });
+    ambIndex[6] = { x: -0.35, y: -1.15, z: 0 };
+    ambIndex[7] = { x: -0.05, y: -1.15, z: 0 };
+    ambIndex[8] = { x: 0.25, y: -1.1, z: 0 };
+    const rAmbIndex = V.validate(ambIndex, 1);
+    check('ambiguous-index-rejected', !rAmbIndex.ok && rAmbIndex.reason === 'ambiguous-finger'
+      && rAmbIndex.message === EXACT);
+
+    const ambThumb = makeHand({ index: true });
+    ambThumb[1] = { x: 0, y: -0.55, z: 0 };
+    ambThumb[2] = { x: -0.1, y: -0.4667, z: 0 };
+    ambThumb[3] = { x: -0.2, y: -0.3833, z: 0 };
+    ambThumb[4] = { x: -0.3, y: -0.3, z: 0 };
+    const rAmbThumb = V.validate(ambThumb, 1);
+    check('ambiguous-thumb-rejected', !rAmbThumb.ok && rAmbThumb.reason === 'ambiguous-thumb'
+      && rAmbThumb.message === EXACT);
+
+    // Multiple detected hands are always rejected, even if each is valid.
+    const multi = V.validate(H1, 2);
+    check('multiple-hands-rejected', !multi.ok && multi.reason === 'multiple-hands'
+      && multi.message === EXACT);
+    check('multiple-hands-3-rejected', V.validate(H1, 3).reason === 'multiple-hands');
+    check('zero-hands-rejected', V.validate(H1, 0).reason === 'no-hand');
+
+    // Missing / malformed landmarks are rejected.
+    check('null-landmarks-rejected', !V.validate(null, 1).ok && V.validate(null, 1).reason === 'landmarks');
+    check('short-landmarks-rejected', V.validate(H1.slice(0, 20), 1).reason === 'landmarks');
+    const nanHand = H1.map((p) => ({ x: p.x, y: p.y, z: p.z }));
+    nanHand[8] = { x: NaN, y: 0, z: 0 };
+    check('nan-landmarks-rejected', V.validate(nanHand, 1).reason === 'landmarks');
+    check('zero-palm-rejected', V.validate(new Array(21).fill({ x: 0, y: 0, z: 0 }), 1).reason === 'landmarks');
+
+    // Cross-check against the existing classifier is strict.
+    const origClassify = G.classifyLandmarks;
+    G.classifyLandmarks = () => 9;
+    const mismatch = V.validate(H1, 1);
+    check('classifier-mismatch-rejected', !mismatch.ok && mismatch.reason === 'classifier-mismatch'
+      && mismatch.message === EXACT);
+    G.classifyLandmarks = origClassify;
+
+    console.log(JSON.stringify(results));
+""")
+
+
+CAMERA_HARNESS = SYNTH_HAND_JS + textwrap.dedent(r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const results = [];
+    const check = (name, cond) => results.push([name, !!cond]);
+
+    function makeClassList() {
+      const s = new Set();
+      return {
+        add: (...c) => c.forEach((x) => s.add(x)),
+        remove: (...c) => c.forEach((x) => s.delete(x)),
+        toggle: (c, force) => {
+          if (force === undefined) { if (s.has(c)) s.delete(c); else s.add(c); }
+          else if (force) s.add(c); else s.delete(c);
+        },
+        contains: (c) => s.has(c),
+      };
+    }
+    function makeEl(id, extra) {
+      return Object.assign({
+        id, textContent: '', innerHTML: '', className: '', disabled: false,
+        dataset: {}, children: [], classList: makeClassList(), style: {},
+        clientWidth: 640, clientHeight: 480, width: 640, height: 480,
+        addEventListener() {},
+        appendChild() {},
+        setAttribute() {},
+        getContext() {
+          return {
+            clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+            stroke() {}, arc() {}, fill() {},
+            set lineWidth(v) {}, set strokeStyle(v) {}, set fillStyle(v) {},
+          };
+        },
+      }, extra || {});
+    }
+
+    const byId = {};
+    ['camVideo', 'camOverlay', 'camError', 'camHandStatus', 'camGestureStatus',
+      'camConfirmStatus', 'camConfirmFill', 'chopInvalid'].forEach((id) => {
+      byId[id] = makeEl(id);
+    });
+    byId.camVideo.srcObject = null;
+    byId.camVideo.readyState = 2;
+    byId.camVideo.videoWidth = 640;
+    byId.camVideo.videoHeight = 480;
+    byId.camVideo.play = () => Promise.resolve();
+
+    const document = {
+      getElementById: (id) => byId[id] || null,
+      createElement: (tag) => makeEl(tag),
+      addEventListener() {},
+      head: { appendChild() {} },
+    };
+
+    let handsOptions = null;
+    let handsResults = null;
+    let handsClosed = 0;
+    function FakeHands() {
+      this.setOptions = (o) => { handsOptions = o; };
+      this.onResults = (fn) => { handsResults = fn; };
+      this.send = () => Promise.resolve();
+      this.close = () => { handsClosed += 1; };
+    }
+
+    let gumCalls = 0;
+    let trackStops = 0;
+    const stream = { getTracks: () => [{ stop: () => { trackStops += 1; } }] };
+    let rafId = 0;
+    const rafCallbacks = {};
+    const sandbox = {
+      window: {},
+      document,
+      console,
+      navigator: {
+        mediaDevices: {
+          getUserMedia: () => { gumCalls += 1; return Promise.resolve(stream); },
+        },
+      },
+      requestAnimationFrame: (fn) => { rafId += 1; rafCallbacks[rafId] = fn; return rafId; },
+      cancelAnimationFrame: (id) => { delete rafCallbacks[id]; },
+      setTimeout,
+      clearTimeout,
+    };
+    sandbox.window.Hands = FakeHands;
+    sandbox.window.addEventListener = () => {};
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/gesture-spec.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/hand-gestures.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/camera-input.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-gesture.js', 'utf8'), sandbox);
+    const cam = sandbox.window.HCCamera;
+    const V = sandbox.window.HCChopsticksGesture;
+
+    const H1 = makeHand({ index: true });
+    const H2 = makeHand({ index: true, middle: true });
+    const H3 = makeHand({ index: true, middle: true, ring: true });
+    function frame(list) { handsResults({ multiHandLandmarks: list }); }
+
+    (async () => {
+      const provided = [];
+      const invalid = [];
+      let accepting = true;
+
+      check('inactive-before-start', !cam.isActive() && gumCalls === 0);
+
+      await cam.start({
+        sink: { provide: (v) => provided.push(v) },
+        isAccepting: () => accepting,
+        strict: true,
+        maxHands: 2,
+        validate: (lm, hc) => V.validate(lm, hc),
+        onInvalid: (r) => invalid.push(r),
+      });
+      check('started-with-two-hand-tracking', cam.isActive() && gumCalls === 1
+        && handsOptions && handsOptions.maxNumHands === 2);
+
+      // Multiple hands rejected before any gesture read.
+      frame([H1, H1]);
+      check('multiple-hands-rejected', provided.length === 0
+        && invalid[invalid.length - 1] === 'multiple-hands');
+
+      // Invalid extra-finger gesture rejected.
+      frame([H3]);
+      check('extra-fingers-rejected', provided.length === 0
+        && invalid[invalid.length - 1] === 'extra-fingers');
+
+      // Stable gesture 1: 3 frames not enough, 4th confirms once.
+      frame([H1]); frame([H1]); frame([H1]);
+      check('no-confirm-before-4', provided.length === 0
+        && invalid[invalid.length - 1] === null);
+      frame([H1]);
+      check('confirm-1-after-4', provided.length === 1 && provided[0] === 1);
+
+      // Input locked while the same gesture is held.
+      for (let i = 0; i < 5; i += 1) frame([H1]);
+      check('locked-same-gesture', provided.length === 1);
+
+      // Changing to gesture 2 requires its own stable streak.
+      frame([H2]); frame([H2]); frame([H2]);
+      check('changed-gesture-needs-4', provided.length === 1);
+      frame([H2]);
+      check('confirm-2-after-change', provided.length === 2 && provided[1] === 2);
+
+      // Release requires absentToRelease (4) empty frames, then re-arms.
+      frame([]); frame([]); frame([]);
+      check('release-not-yet', provided.length === 2);
+      frame([]);
+      frame([H1]); frame([H1]); frame([H1]);
+      check('rearmed-no-confirm-yet', provided.length === 2);
+      frame([H1]);
+      check('reconfirm-1', provided.length === 3 && provided[2] === 1);
+
+      // isAccepting gate blocks confirmation.
+      accepting = false;
+      frame([H2]); frame([H2]); frame([H2]); frame([H2]);
+      check('isAccepting-false-blocks', provided.length === 3);
+      accepting = true;
+      frame([H2]); frame([H2]); frame([H2]);
+      check('gate-reopen-needs-stable', provided.length === 3);
+      frame([H2]);
+      check('gate-reopen-confirms', provided.length === 4 && provided[3] === 2);
+
+      // An invalid frame breaks the stability streak.
+      frame([H1]); frame([H1]); frame([H1]); frame([H3]);
+      frame([H1]); frame([H1]); frame([H1]);
+      check('invalid-resets-streak', provided.length === 4);
+      frame([H1]);
+      check('confirm-after-invalid-reset', provided.length === 5 && provided[4] === 1);
+
+      cam.stop();
+      check('stop-cleanup', !cam.isActive() && trackStops >= 1 && handsClosed >= 1);
+
+      // Default (Hand Cricket / RPS) mode is preserved: one hand, same sink.
+      provided.length = 0;
+      await cam.start({
+        sink: { provide: (v) => provided.push(v) },
+        isAccepting: () => true,
+      });
+      check('default-max-hands-1', handsOptions.maxNumHands === 1);
+      frame([H1]); frame([H1]); frame([H1]);
+      check('default-no-confirm-yet', provided.length === 0);
+      frame([H1]);
+      check('default-confirm-1', provided.length === 1 && provided[0] === 1);
+      cam.stop();
+
+      console.log(JSON.stringify(results));
+    })().catch((e) => { console.error(e); process.exit(1); });
+""")
+
+
+APP_HARNESS = textwrap.dedent(r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const results = [];
+    const check = (name, cond) => results.push([name, !!cond]);
+
+    function makeClassList(initial) {
+      const s = new Set(initial || []);
+      return {
+        add: (...c) => c.forEach((x) => s.add(x)),
+        remove: (...c) => c.forEach((x) => s.delete(x)),
+        toggle: (c, force) => {
+          if (force === undefined) { if (s.has(c)) s.delete(c); else s.add(c); }
+          else if (force) s.add(c); else s.delete(c);
+        },
+        contains: (c) => s.has(c),
+      };
+    }
+    function makeEl(id, initialClasses) {
+      const listeners = {};
+      const el = {
+        id, textContent: '', className: '', disabled: false, dataset: {}, children: [],
+        classList: makeClassList(initialClasses), attrs: {},
+        addEventListener(t, fn) { (listeners[t] = listeners[t] || []).push(fn); },
+        click() { (listeners.click || []).forEach((fn) => fn({ target: this })); },
+        appendChild(child) { this.children.push(child); },
+        setAttribute(k, v) { this.attrs[k] = v; },
+        querySelector(sel) { return (this._q && this._q[sel]) || null; },
+        querySelectorAll(sel) { return (this._qa && this._qa[sel]) || []; },
+      };
+      Object.defineProperty(el, 'innerHTML', {
+        get() { return this._html || ''; },
+        set(v) { this._html = v; if (v === '') this.children.length = 0; },
+      });
+      return el;
+    }
+    function makeHandEl(id, player, index) {
+      const el = makeEl(id);
+      el.dataset = { player: player, hand: String(index) };
+      const count = makeEl(id + '-count');
+      count.textContent = '1';
+      const state = makeEl(id + '-state');
+      state.textContent = 'ACTIVE';
+      const pips = [0, 1, 2, 3].map(() => makeEl(id + '-pip'));
+      el._q = { '.chop-hand-count': count, '.chop-hand-state': state };
+      el._qa = { '.chop-hand-fingers i': pips };
+      el._count = count;
+      el._state = state;
+      el._pips = pips;
+      return el;
+    }
+
+    const ids = ['chopPhase', 'chopTurn', 'chopPrompt', 'chopMessage', 'chopInvalid',
+      'chopP1', 'chopP2', 'chopResultBanner', 'chopResultText', 'btnChopNew',
+      'btnChopRestart', 'btnChopCamera', 'btnChopCamBack', 'chopCamPanel',
+      'chopCamStep', 'chopHistory'];
+    const byId = {};
+    ids.forEach((id) => {
+      const initial = (id === 'chopResultBanner' || id === 'chopCamPanel' || id === 'chopInvalid')
+        ? ['hidden'] : [];
+      byId[id] = makeEl(id, initial);
+    });
+    const hands = [
+      makeHandEl('chopP1H0', 'p1', 0), makeHandEl('chopP1H1', 'p1', 1),
+      makeHandEl('chopP2H0', 'p2', 0), makeHandEl('chopP2H1', 'p2', 1),
+    ];
+    hands.forEach((h) => { byId[h.id] = h; });
+
+    const docListeners = {};
+    const document = {
+      getElementById: (id) => byId[id] || null,
+      querySelectorAll: (sel) => (sel === '.chop-hand' ? hands : []),
+      createElement: (tag) => makeEl(tag),
+      addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
+    };
+
+    const winListeners = {};
+    const cam = {
+      active: false, startCalls: [], stopCalls: 0, enabled: [],
+      start(opts) { this.startCalls.push(opts); this.active = true; return Promise.resolve(); },
+      stop() { this.stopCalls += 1; this.active = false; },
+      setInputEnabled(v) { this.enabled.push(v); },
+      isActive() { return this.active; },
+    };
+
+    const sandbox = {
+      window: {
+        addEventListener(t, fn) { (winListeners[t] = winListeners[t] || []).push(fn); },
+        HCCamera: cam,
+      },
+      document,
+      console,
+      setTimeout,
+      clearTimeout,
+    };
+    sandbox.window.document = document;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/gesture-spec.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/hand-gestures.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-engine.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-gesture.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-app.js', 'utf8'), sandbox);
+
+    const hand = (p, i) => byId['chop' + p.toUpperCase() + 'H' + i];
+    const clickHand = (p, i) => hand(p, i).click();
+    const cls = (el, c) => el.classList.contains(c);
+    const counts = () => [0, 1].map((i) => [
+      hand('p1', i)._count.textContent, hand('p2', i)._count.textContent,
+    ]);
+    const EXACT = 'Invalid Hand Gesture. Please show a clear hand.';
+
+    (async () => {
+      (docListeners['DOMContentLoaded'] || []).forEach((fn) => fn({}));
+      await Promise.resolve();
+
+      check('initial-turn', byId.chopPhase.textContent === 'P1 TURN'
+        && byId.chopTurn.textContent === "PLAYER 1'S TURN"
+        && byId.chopPrompt.textContent.includes('PLAYER 1: select one of your active hands.'));
+      check('initial-hands', hands.every((h) => h._count.textContent === '1'
+        && h._state.textContent === 'ACTIVE' && cls(h, 'active')
+        && !cls(h, 'eliminated') && cls(h._pips[0], 'on')
+        && !cls(h._pips[1], 'on') && !cls(h._pips[2], 'on') && !cls(h._pips[3], 'on')));
+      check('initial-selectable', cls(hand('p1', 0), 'selectable')
+        && cls(hand('p1', 1), 'selectable')
+        && !cls(hand('p2', 0), 'selectable') && !cls(hand('p2', 1), 'selectable'));
+      check('initial-camera-off', cam.startCalls.length === 0 && !cam.active);
+      check('initial-history-empty', byId.chopHistory.children.length === 1
+        && byId.chopHistory.children[0].textContent === 'No moves yet.');
+      check('initial-banner-hidden', cls(byId.chopResultBanner, 'hidden'));
+
+      // Wrong player / wrong phase selections are rejected.
+      clickHand('p2', 0);
+      check('wrong-player-rejected', byId.chopMessage.textContent.includes("It is PLAYER 1's turn")
+        && !cls(hand('p2', 0), 'selected') && !cls(hand('p1', 0), 'selected'));
+
+      clickHand('p1', 0);
+      check('attacker-selected', cls(hand('p1', 0), 'selected')
+        && !cls(hand('p1', 1), 'selected')
+        && cls(hand('p2', 0), 'targetable') && cls(hand('p2', 1), 'targetable')
+        && byId.chopPrompt.textContent.includes('HAND 1'));
+      clickHand('p1', 1);
+      check('own-hand-not-target', byId.chopMessage.textContent.includes('Now tap one of PLAYER 2')
+        && cls(hand('p1', 0), 'selected') && hand('p1', 0)._count.textContent === '1');
+      clickHand('p1', 0);
+      check('selection-cancelled', !cls(hand('p1', 0), 'selected')
+        && !cls(hand('p2', 0), 'targetable')
+        && byId.chopMessage.textContent === 'Selection cleared.');
+
+      // Move 1: P1 H1 -> P2 H1.
+      clickHand('p1', 0);
+      clickHand('p2', 0);
+      check('move1-ui', hand('p2', 0)._count.textContent === '2'
+        && cls(hand('p2', 0)._pips[0], 'on') && cls(hand('p2', 0)._pips[1], 'on')
+        && !cls(hand('p2', 0)._pips[2], 'on')
+        && byId.chopPhase.textContent === 'P2 TURN'
+        && byId.chopTurn.textContent === "PLAYER 2'S TURN"
+        && byId.chopHistory.children.length === 1
+        && byId.chopHistory.children[0].textContent.includes('1 + 1 = 2')
+        && byId.chopMessage.textContent.includes('1 + 1 = 2'));
+      check('turn-switch-selectable', cls(hand('p2', 0), 'selectable')
+        && !cls(hand('p1', 0), 'selectable'));
+
+      // Move 2: P2 H1(2) -> P1 H1 => P1 hand 3.
+      clickHand('p2', 0);
+      clickHand('p1', 0);
+      check('move2-ui', hand('p1', 0)._count.textContent === '3'
+        && byId.chopPhase.textContent === 'P1 TURN'
+        && byId.chopHistory.children.length === 2);
+
+      // Move 3: P1 H1(3) -> P2 H1(2) => 5 eliminated.
+      clickHand('p1', 0);
+      clickHand('p2', 0);
+      check('eliminated-hand-ui', hand('p2', 0)._count.textContent === '5'
+        && hand('p2', 0)._state.textContent === 'ELIMINATED'
+        && cls(hand('p2', 0), 'eliminated') && !cls(hand('p2', 0), 'active')
+        && !cls(hand('p2', 0)._pips[0], 'on') && !cls(hand('p2', 0)._pips[1], 'on')
+        && !cls(hand('p2', 0)._pips[2], 'on') && !cls(hand('p2', 0)._pips[3], 'on')
+        && byId.chopHistory.children[2].textContent.includes('ELIMINATED')
+        && byId.chopHistory.children[2].className.includes('eliminated-move')
+        && byId.chopPhase.textContent === 'P2 TURN'
+        && !cls(hand('p2', 0), 'selectable') && cls(hand('p2', 1), 'selectable'));
+
+      // Eliminated attacker rejected; active hand selected.
+      clickHand('p2', 0);
+      check('eliminated-attacker-ui', byId.chopMessage.textContent.includes('That hand is eliminated')
+        && byId.chopPhase.textContent === 'P2 TURN');
+      clickHand('p2', 1);
+      check('active-hand-selected', cls(hand('p2', 1), 'selected'));
+
+      // Move 4: P2 H2(1) -> P1 H1(3) => P1 hand 4.
+      clickHand('p1', 0);
+      check('move4-ui', hand('p1', 0)._count.textContent === '4'
+        && byId.chopPhase.textContent === 'P1 TURN'
+        && byId.chopHistory.children.length === 4);
+
+      // Eliminated target rejected during target step.
+      clickHand('p1', 0);
+      clickHand('p2', 0);
+      check('eliminated-target-ui', byId.chopMessage.textContent.includes('That hand is eliminated')
+        && cls(hand('p1', 0), 'selected') && hand('p2', 1)._count.textContent === '1');
+
+      // Move 5: P1 H1(4) -> P2 H2(1) => 5 eliminated, P1 wins.
+      clickHand('p2', 1);
+      check('win-ui', hand('p2', 1)._count.textContent === '5'
+        && cls(hand('p2', 1), 'eliminated')
+        && byId.chopPhase.textContent === 'GAME OVER'
+        && byId.chopTurn.textContent === 'PLAYER 1 WINS'
+        && !cls(byId.chopResultBanner, 'hidden')
+        && cls(byId.chopResultBanner, 'p1-win')
+        && byId.chopResultText.textContent === 'PLAYER 1 WINS!'
+        && byId.chopMessage.textContent.includes('PLAYER 1 wins!')
+        && byId.chopHistory.children.length === 5);
+      check('win-locks-hands', hands.every((h) => !cls(h, 'selectable')
+        && !cls(h, 'targetable') && !cls(h, 'selected')));
+      clickHand('p2', 1);
+      check('post-win-click-rejected', byId.chopMessage.textContent.includes('Game over')
+        && byId.chopHistory.children.length === 5);
+
+      // Restart resets game state and shows restart message.
+      byId.btnChopRestart.click();
+      check('restart-resets', hands.every((h) => h._count.textContent === '1'
+        && h._state.textContent === 'ACTIVE' && !cls(h, 'eliminated'))
+        && byId.chopHistory.children.length === 1
+        && cls(byId.chopResultBanner, 'hidden')
+        && byId.chopPhase.textContent === 'P1 TURN'
+        && byId.chopMessage.textContent === 'Game restarted. Player 1 begins.');
+
+      // New Game resets after a move.
+      clickHand('p1', 0);
+      clickHand('p2', 0);
+      check('pre-new-game-move', hand('p2', 0)._count.textContent === '2');
+      byId.btnChopNew.click();
+      check('new-game-resets', hands.every((h) => h._count.textContent === '1')
+        && byId.chopHistory.children.length === 1
+        && cls(byId.chopResultBanner, 'hidden')
+        && byId.chopPhase.textContent === 'P1 TURN'
+        && byId.chopMessage.textContent === '');
+
+      // Camera mode: strict shared pipeline options and sink wiring.
+      byId.btnChopCamera.click();
+      await Promise.resolve();
+      check('camera-started', cam.startCalls.length === 1 && cam.active
+        && !cls(byId.chopCamPanel, 'hidden') && cls(byId.btnChopCamera, 'hidden'));
+      const opts = cam.startCalls[0];
+      check('camera-strict-options', opts.strict === true && opts.maxHands === 2
+        && typeof opts.validate === 'function' && typeof opts.onInvalid === 'function'
+        && typeof opts.isAccepting === 'function' && typeof opts.sink.provide === 'function');
+      const badVal = opts.validate(null, 1);
+      check('camera-validator-wired', !badVal.ok && badVal.message === EXACT);
+      check('camera-accepting-while-active', opts.isAccepting() === true);
+
+      opts.sink.provide(1);
+      check('camera-selects-attacker', cls(hand('p1', 0), 'selected'));
+      opts.sink.provide(1);
+      check('camera-selects-target-and-moves', hand('p2', 0)._count.textContent === '2'
+        && byId.chopPhase.textContent === 'P2 TURN');
+
+      opts.onInvalid('extra-fingers');
+      check('camera-invalid-message', !cls(byId.chopInvalid, 'hidden')
+        && byId.chopInvalid.textContent === EXACT);
+      opts.onInvalid(null);
+      check('camera-invalid-cleared', cls(byId.chopInvalid, 'hidden')
+        && byId.chopInvalid.textContent === '');
+
+      byId.btnChopCamBack.click();
+      check('camera-closed', cam.stopCalls === 1 && !cam.active
+        && cls(byId.chopCamPanel, 'hidden') && !cls(byId.btnChopCamera, 'hidden')
+        && cls(byId.chopInvalid, 'hidden'));
+
+      // New Game while camera open closes camera and resets.
+      byId.btnChopCamera.click();
+      await Promise.resolve();
+      check('camera-reopened', cam.startCalls.length === 2 && !cls(byId.chopCamPanel, 'hidden'));
+      byId.btnChopNew.click();
+      check('new-game-closes-camera', cam.stopCalls === 2 && cls(byId.chopCamPanel, 'hidden')
+        && !cls(byId.btnChopCamera, 'hidden') && byId.chopPhase.textContent === 'P1 TURN');
+
+      // Restart while camera open also closes camera and resets.
+      byId.btnChopCamera.click();
+      await Promise.resolve();
+      check('camera-reopened-for-restart', cam.startCalls.length === 3
+        && !cls(byId.chopCamPanel, 'hidden'));
+      byId.btnChopRestart.click();
+      check('restart-closes-camera', cam.stopCalls === 3 && cls(byId.chopCamPanel, 'hidden')
+        && !cls(byId.btnChopCamera, 'hidden')
+        && byId.chopMessage.textContent === 'Game restarted. Player 1 begins.');
+
+      // Leaving the page stops camera resources.
+      byId.btnChopCamera.click();
+      await Promise.resolve();
+      (winListeners['pagehide'] || []).forEach((fn) => fn({}));
+      check('pagehide-cleanup', cam.stopCalls === 4 && !cam.active);
+
+      console.log(JSON.stringify(results));
+    })().catch((e) => { console.error(e); process.exit(1); });
+""")
+
+
+def _run_node(harness: str) -> None:
+    proc = subprocess.run(
+        ["node", "-e", harness],
+        cwd=str(REPO_ROOT),
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, f"node harness failed:\n{proc.stderr}\n{proc.stdout}"
+    results = json.loads(proc.stdout.strip().splitlines()[-1])
+    failed = [name for name, ok in results if not ok]
+    assert not failed, f"failures: {failed}"
+    assert len(results) > 0
+
+
+def test_chopsticks_engine_rules_invalid_moves_win():
+    _run_node(ENGINE_HARNESS)
+
+
+def test_chopsticks_strict_gesture_validation_and_cheats():
+    _run_node(VALIDATOR_HARNESS)
+
+
+def test_chopsticks_camera_strict_mode_locks_and_releases():
+    _run_node(CAMERA_HARNESS)
+
+
+def test_chopsticks_app_manual_and_camera_flow():
+    _run_node(APP_HARNESS)
+
+
+def test_chopsticks_page_landing_and_routes_wiring():
+    frontend = REPO_ROOT / "frontend"
+    landing = (frontend / "landing.html").read_text(encoding="utf-8")
+    chop = (frontend / "chopsticks.html").read_text(encoding="utf-8")
+    rps = (frontend / "rps.html").read_text(encoding="utf-8")
+    cricket = (frontend / "index.html").read_text(encoding="utf-8")
+
+    # Landing offers all three games and no scripts.
+    assert 'href="index.html"' in landing
+    assert 'href="rps.html"' in landing
+    assert 'href="chopsticks.html"' in landing
+    assert "HAND CRICKET" in landing and "ROCK PAPER SCISSORS" in landing
+    assert "HAND CHOPSTICKS" in landing
+    assert "THREE GAMES" in landing
+    assert "<script" not in landing
+
+    # Chopsticks page reuses shared MediaPipe pipeline + independent engine/app.
+    for script in ("gesture-spec.js", "hand-gestures.js", "camera-input.js",
+                   "chopsticks-engine.js", "chopsticks-gesture.js", "chopsticks-app.js"):
+        assert f'src="js/{script}"' in chop
+    for script in ("app.js", "game.js", "ai-engine.js", "input-provider.js",
+                   "rps-engine.js", "rps-app.js"):
+        assert f'src="js/{script}"' not in chop
+    assert 'class="site-back" href="landing.html"' in chop
+    assert 'href="landing.html"' in chop and "RETURN TO GAME SELECTION" in chop
+
+    # Required DOM contract for app and camera-input.
+    for dom_id in ("chopPhase", "chopTurn", "chopPrompt", "chopMessage", "chopInvalid",
+                   "chopP1", "chopP2", "chopP1H0", "chopP1H1", "chopP2H0", "chopP2H1",
+                   "chopResultBanner", "chopResultText", "btnChopNew", "btnChopRestart",
+                   "btnChopCamera", "btnChopCamBack", "chopCamPanel", "chopCamStep",
+                   "chopHistory", "camVideo", "camOverlay", "camError", "camHandStatus",
+                   "camGestureStatus", "camConfirmStatus", "camConfirmFill"):
+        assert f'id="{dom_id}"' in chop
+    assert chop.count('class="chop-hand"') == 4
+    for player in ("p1", "p2"):
+        for index in ("0", "1"):
+            assert f'id="chop{player.upper()}H{index}"' in chop
+            assert f'data-player="{player}" data-hand="{index}"' in chop
+    assert "Invalid Hand Gesture. Please show a clear hand." in chop
+    assert "getUserMedia" not in chop
+    assert "NEW GAME" in chop and "RESTART" in chop
+
+    # Existing games are untouched in their script wiring.
+    assert 'class="site-back" href="landing.html"' in rps
+    assert 'class="site-back" href="landing.html"' in cricket
+    for script in ("input-provider.js", "ai-engine.js", "game.js", "ui.js",
+                   "gesture-spec.js", "hand-gestures.js", "camera-input.js", "app.js"):
+        assert f'src="js/{script}"' in cricket
+
+
+def test_chopsticks_flask_routes_and_vercel_rewrite():
+    from backend.app import create_app
+
+    client = create_app().test_client()
+    page = client.get("/chopsticks.html")
+    assert page.status_code == 200
+    assert b"HAND CHOPSTICKS" in page.data
+    for path in ("/js/chopsticks-engine.js", "/js/chopsticks-gesture.js",
+                 "/js/chopsticks-app.js", "/css/platform.css"):
+        assert client.get(path).status_code == 200
+    landing = client.get("/")
+    assert b"chopsticks.html" in landing.data
+
+    vercel = json.loads((REPO_ROOT / "vercel.json").read_text(encoding="utf-8"))
+    rewrites = {r["source"]: r["destination"] for r in vercel["rewrites"]}
+    assert rewrites["/chopsticks.html"] == "/frontend/chopsticks.html"
