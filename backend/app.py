@@ -82,7 +82,7 @@ def create_app() -> Flask:
 
     @app.get("/")
     def index():
-        return send_from_directory(FRONTEND_DIR, "index.html")
+        return send_from_directory(FRONTEND_DIR, "landing.html")
 
     @app.get("/privacy")
     def privacy():

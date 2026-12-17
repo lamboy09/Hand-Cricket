@@ -1,6 +1,9 @@
 {
   "rewrites": [
-    { "source": "/", "destination": "/frontend/index.html" },
+    { "source": "/", "destination": "/frontend/landing.html" },
+    { "source": "/landing.html", "destination": "/frontend/landing.html" },
+    { "source": "/index.html", "destination": "/frontend/index.html" },
+    { "source": "/rps.html", "destination": "/frontend/rps.html" },
     { "source": "/privacy.html", "destination": "/frontend/privacy.html" },
     { "source": "/css/:path*", "destination": "/frontend/css/:path*" },
     { "source": "/js/:path*", "destination": "/frontend/js/:path*" },

@@ -1,0 +1,177 @@
+/* Platform landing page + Rock Paper Scissors.
+   Hand Cricket's own style.css is left untouched; these styles extend the
+   same dark blueprint visual language for the new pages only. */
+
+.landing-body,
+.rps-body{position:relative;min-height:100vh;overflow-x:hidden}
+
+/* ---------- Game selection landing ---------- */
+.landing-shell{position:relative;z-index:1;max-width:1120px;margin:0 auto;padding:clamp(34px,7vh,72px) 20px 38px}
+.landing-head{text-align:center;max-width:760px;margin:0 auto 32px}
+.landing-kicker{font-family:var(--mono);font-size:11px;letter-spacing:3px;color:var(--cyan-dim)}
+.landing-head h1{font-family:var(--mono);font-weight:800;font-size:clamp(30px,6vw,58px);line-height:1.02;letter-spacing:2px;margin:12px 0 14px;
+  text-shadow:0 0 32px rgba(125,249,255,.22);overflow-wrap:break-word}
+.landing-head h1 span{color:var(--cyan)}
+.landing-head p{max-width:600px;margin:0 auto;color:#b9c9d8;font-size:clamp(14px,2.4vw,17px);line-height:1.6}
+
+.game-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.game-card{--accent:var(--cyan);--accent-rgb:125,249,255;
+  position:relative;isolation:isolate;display:flex;flex-direction:column;min-width:0;padding:22px;border-radius:22px;
+  border:1px solid rgba(var(--accent-rgb),.24);
+  background:linear-gradient(160deg,rgba(14,26,47,.94),rgba(6,11,20,.97));
+  color:var(--txt);text-decoration:none;overflow:hidden;
+  transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease}
+.game-card::before{content:"";position:absolute;z-index:-1;left:-15%;right:-15%;top:-45%;height:72%;
+  background:radial-gradient(ellipse at 50% 0%,rgba(var(--accent-rgb),.2),transparent 66%);
+  opacity:.85;transition:opacity .25s ease}
+.game-card::after{content:"";position:absolute;z-index:-1;inset:0;
+  background:linear-gradient(120deg,transparent 35%,rgba(var(--accent-rgb),.05) 50%,transparent 65%);
+  opacity:0;transition:opacity .3s ease}
+.game-card:hover{transform:translateY(-5px);border-color:rgba(var(--accent-rgb),.65);
+  box-shadow:0 24px 60px rgba(0,0,0,.5),0 0 38px rgba(var(--accent-rgb),.14)}
+.game-card:hover::before{opacity:1}
+.game-card:hover::after{opacity:1}
+.game-card:active{transform:translateY(-1px) scale(.995)}
+.game-card:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.game-card.rps-card{--accent:var(--amber);--accent-rgb:251,191,36}
+
+.game-card-top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.game-tag,.game-status{font-family:var(--mono);font-size:10px;letter-spacing:2px}
+.game-tag{color:var(--accent)}
+.game-status{color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 9px;background:rgba(255,255,255,.02)}
+.game-visual{position:relative;display:flex;align-items:center;justify-content:center;gap:14px;height:190px;margin:14px 0 6px;
+  border:1px solid rgba(var(--accent-rgb),.14);border-radius:16px;overflow:hidden;
+  background:radial-gradient(circle at 50% 45%,rgba(var(--accent-rgb),.09),rgba(6,11,20,.46) 66%)}
+.hc-visual img{width:min(36%,132px);height:auto;filter:drop-shadow(0 10px 22px rgba(0,0,0,.45))}
+.vs-badge{font-family:var(--mono);font-weight:800;font-size:12px;letter-spacing:2px;color:var(--amber);
+  border:1px solid rgba(251,191,36,.35);border-radius:999px;padding:6px 10px;background:rgba(251,191,36,.07)}
+.rps-visual{gap:12px}
+.rps-visual .rps-icon{width:76px;height:76px;display:grid;place-items:center;border:1px solid rgba(251,191,36,.22);
+  border-radius:18px;background:rgba(251,191,36,.05);transform:rotate(-4deg)}
+.rps-visual .rps-icon:nth-child(2){transform:translateY(-10px)}
+.rps-visual .rps-icon:nth-child(3){transform:rotate(4deg)}
+.rps-visual img{width:48px;height:48px}
+
+.game-card h2{font-family:var(--mono);font-weight:800;letter-spacing:2px;font-size:clamp(19px,2.4vw,25px);line-height:1.25;margin:14px 0 8px}
+.game-card p{color:#b9c9d8;line-height:1.55;margin:0 0 16px;font-size:15px}
+.game-meta{display:flex;gap:8px;flex-wrap:wrap;list-style:none;padding:0;margin:0 0 20px}
+.game-meta li{font-family:var(--mono);font-size:10px;letter-spacing:1.4px;color:var(--muted);
+  border:1px solid var(--line);border-radius:999px;padding:6px 10px;background:rgba(255,255,255,.02)}
+.game-play{margin-top:auto;display:flex;justify-content:space-between;align-items:center;gap:10px;
+  font-family:var(--mono);font-weight:700;font-size:12px;letter-spacing:1.6px;color:var(--accent);
+  border-top:1px solid rgba(var(--accent-rgb),.18);padding-top:16px}
+.game-play span{font-size:18px;line-height:1;transition:transform .2s ease}
+.game-card:hover .game-play span{transform:translateX(4px)}
+
+.landing-foot{position:relative;z-index:1;text-align:center;padding:8px 18px 28px;font-family:var(--mono);
+  font-size:11px;letter-spacing:1.5px;color:var(--muted)}
+.landing-foot a{color:var(--muted);text-decoration:underline;text-underline-offset:3px}
+.landing-foot a:hover{color:var(--cyan)}
+.landing-foot p{margin:4px 0}
+
+/* ---------- Rock Paper Scissors ---------- */
+.rps-shell{position:relative;z-index:1;max-width:1020px;margin:0 auto;padding:20px 18px 60px}
+.rps-intro{text-align:center;margin:6px 0 18px}
+.rps-intro .kicker{display:block;margin-bottom:6px}
+.rps-intro h1{font-family:var(--mono);font-weight:800;font-size:clamp(24px,5vw,42px);line-height:1.05;letter-spacing:2px;margin:6px 0 8px;
+  text-shadow:0 0 28px rgba(125,249,255,.22)}
+.rps-intro p{max-width:600px;margin:0 auto;color:#b9c9d8;line-height:1.55;font-size:14px}
+
+.rps-scoreboard{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;max-width:620px;margin:0 auto 16px;
+  padding:14px 18px;border:1px solid var(--line);border-radius:18px;
+  background:linear-gradient(180deg,rgba(14,26,47,.9),rgba(8,15,28,.93));box-shadow:0 14px 40px rgba(0,0,0,.25)}
+.rps-score{text-align:center;min-width:0}
+.rps-score label{display:block;font-family:var(--mono);font-size:10px;letter-spacing:2px;color:var(--muted);margin-bottom:2px}
+.rps-score-num{font-family:var(--mono);font-weight:800;font-size:clamp(32px,7vw,46px);line-height:1}
+.rps-score.you .rps-score-num{color:var(--cyan);text-shadow:0 0 22px rgba(125,249,255,.35)}
+.rps-score.cpu .rps-score-num{color:var(--amber);text-shadow:0 0 22px rgba(251,191,36,.3)}
+.rps-vs{font-family:var(--mono);font-weight:800;font-size:12px;letter-spacing:2px;color:var(--muted);
+  border:1px solid var(--line);border-radius:999px;padding:7px 12px;background:rgba(125,249,255,.04)}
+
+.rps-arena{display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,.85fr) minmax(0,1fr);gap:12px;align-items:stretch;
+  max-width:840px;margin:0 auto 16px}
+.rps-move-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:190px;min-width:0;
+  padding:16px 10px;border:1px solid var(--line);border-radius:18px;text-align:center;
+  background:linear-gradient(180deg,rgba(14,26,47,.88),rgba(8,15,28,.93));transition:border-color .2s ease,box-shadow .2s ease}
+.rps-move-card.you{border-color:rgba(125,249,255,.28)}
+.rps-move-card.cpu{border-color:rgba(251,191,36,.25)}
+.rps-move-card.you.revealed{border-color:rgba(125,249,255,.6);box-shadow:0 0 26px rgba(125,249,255,.12)}
+.rps-move-card.cpu.revealed{border-color:rgba(251,191,36,.55);box-shadow:0 0 26px rgba(251,191,36,.1)}
+.rps-card-label{font-family:var(--mono);font-size:10px;letter-spacing:2px;color:var(--muted)}
+.rps-move-icon{width:96px;height:96px;display:grid;place-items:center;border-radius:20px;border:1px solid var(--line);
+  background:rgba(6,11,20,.55);font-family:var(--mono);font-size:34px;font-weight:800;color:var(--muted)}
+.rps-move-card.you .rps-move-icon{border-color:rgba(125,249,255,.25)}
+.rps-move-card.cpu .rps-move-icon{border-color:rgba(251,191,36,.22)}
+.rps-move-icon img{width:68px;height:68px}
+.rps-move-name{font-family:var(--mono);font-size:12px;letter-spacing:1.6px;color:var(--txt)}
+
+.rps-round-result{display:flex;align-items:center;justify-content:center;text-align:center;min-width:0;padding:12px;
+  border:1px solid var(--line);border-radius:18px;background:rgba(6,11,20,.55);
+  font-family:var(--mono);font-weight:700;font-size:clamp(11px,1.8vw,14px);letter-spacing:1.5px;line-height:1.5;color:var(--muted);
+  transition:border-color .2s ease,background .2s ease,color .2s ease}
+.rps-round-result.win{color:var(--green);border-color:rgba(74,222,128,.42);background:rgba(74,222,128,.06)}
+.rps-round-result.lose{color:var(--red);border-color:rgba(255,84,112,.42);background:rgba(255,84,112,.06)}
+.rps-round-result.draw{color:var(--amber);border-color:rgba(251,191,36,.42);background:rgba(251,191,36,.06)}
+
+.rps-banner{max-width:840px;margin:0 auto 16px;padding:16px 18px;border:1px solid rgba(125,249,255,.35);border-radius:18px;
+  text-align:center;background:linear-gradient(180deg,rgba(14,26,47,.95),rgba(8,15,28,.95));
+  box-shadow:0 16px 44px rgba(0,0,0,.3)}
+.rps-banner.lose{border-color:rgba(255,84,112,.4)}
+.rps-banner p{font-family:var(--mono);font-weight:800;font-size:clamp(18px,3.5vw,28px);letter-spacing:2px;margin:0 0 12px;color:var(--cyan)}
+.rps-banner.lose p{color:var(--red)}
+.rps-banner.win p{color:var(--green)}
+.rps-banner .btn{margin:0 auto}
+
+.rps-controls{border:1px solid var(--line);border-radius:18px;padding:16px;
+  background:linear-gradient(180deg,rgba(14,26,47,.72),rgba(8,15,28,.82))}
+.rps-controls-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0 0 12px}
+.rps-controls-head h3{font-family:var(--mono);font-size:12px;letter-spacing:2px;margin:0;color:var(--cyan)}
+.rps-controls-head span{font-family:var(--mono);font-size:10px;letter-spacing:1.5px;color:var(--muted)}
+.rps-buttons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.rps-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-width:0;min-height:120px;
+  padding:14px 10px;border:1px solid var(--line);border-radius:16px;color:var(--txt);cursor:pointer;
+  background:linear-gradient(180deg,rgba(14,26,47,.9),rgba(8,15,28,.95));font-family:var(--mono);
+  touch-action:manipulation;transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease}
+.rps-btn img{width:46px;height:46px}
+.rps-btn span{font-weight:800;letter-spacing:1.6px;font-size:12px}
+.rps-btn small{font-size:9.5px;letter-spacing:1.2px;color:var(--muted)}
+.rps-btn:hover:not(:disabled){transform:translateY(-2px);border-color:var(--cyan);box-shadow:0 8px 26px rgba(125,249,255,.14)}
+.rps-btn:active:not(:disabled){transform:translateY(1px)}
+.rps-btn:disabled{opacity:.42;cursor:not-allowed}
+.rps-btn:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.rps-btn.gesture-hit{border-color:var(--cyan);box-shadow:0 0 0 2px rgba(125,249,255,.45),0 0 24px rgba(125,249,255,.25)}
+
+.rps-cam-row{display:flex;justify-content:center;margin-top:14px}
+.rps-cam-btn{width:100%;max-width:420px}
+.rps-hint{margin:12px 0 0;padding:10px 12px;border:1px solid rgba(251,191,36,.35);border-radius:10px;
+  background:rgba(251,191,36,.06);color:var(--amber);font-family:var(--mono);font-size:11px;letter-spacing:1px;line-height:1.5;text-align:center}
+.rps-cam-panel{margin-top:14px}
+.rps-gesture-legend{margin:10px 0 0;text-align:center;font-family:var(--mono);font-size:10.5px;letter-spacing:1.2px;color:var(--muted);line-height:1.6}
+.rps-rules{max-width:840px;margin:18px auto 0;text-align:center;font-family:var(--mono);font-size:10.5px;letter-spacing:1.2px;
+  color:var(--muted);line-height:1.7}
+
+@media (max-width:820px){
+  .game-grid{grid-template-columns:1fr}
+  .game-visual{height:168px}
+}
+@media (max-width:640px){
+  .landing-shell{padding:26px 14px 26px}
+  .landing-head{margin-bottom:22px}
+  .game-card{padding:18px}
+  .rps-shell{padding:14px 12px 46px}
+  .rps-arena{grid-template-columns:1fr;gap:10px}
+  .rps-round-result{order:3;min-height:52px}
+  .rps-move-card{min-height:118px;flex-direction:row;justify-content:center;gap:14px;padding:12px}
+  .rps-move-icon{width:66px;height:66px}
+  .rps-move-icon img{width:46px;height:46px}
+  .rps-buttons{gap:8px}
+  .rps-btn{min-height:104px;padding:12px 6px}
+  .rps-btn img{width:38px;height:38px}
+  .rps-btn small{font-size:8.5px}
+  .rps-controls{padding:12px}
+}
+@media (max-width:380px){
+  .rps-btn small{display:none}
+  .rps-visual .rps-icon{width:64px;height:64px}
+  .rps-visual img{width:40px;height:40px}
+}

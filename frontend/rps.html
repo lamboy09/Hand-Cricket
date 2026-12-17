@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rock Paper Scissors — Hand Cricket Arcade</title>
+<link rel="stylesheet" href="css/style.css" />
+<link rel="stylesheet" href="css/platform.css" />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;700;800&display=swap" rel="stylesheet">
+</head>
+<body class="rps-body">
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="bg-glow" aria-hidden="true"></div>
+
+<div class="site-strip">
+  <a class="site-back" href="landing.html"><span class="site-back-arrow" aria-hidden="true">←</span> ALL GAMES</a>
+</div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">RPS</div>
+    <div>
+      <div class="brand-title">ROCK PAPER SCISSORS</div>
+      <div class="brand-sub">PLAYER VS AI · FIRST TO 5</div>
+    </div>
+  </div>
+  <div class="phase-pill" id="rpsPhase">ROUND 1</div>
+</header>
+
+<main class="rps-shell">
+  <section class="rps-intro">
+    <span class="kicker">HAND DUEL</span>
+    <h1>ROCK · PAPER · SCISSORS</h1>
+    <p>Pick a move with the buttons or your camera. The AI locks its move first — no peeking.</p>
+  </section>
+
+  <section class="rps-scoreboard" aria-label="Scoreboard">
+    <div class="rps-score you">
+      <label>YOU</label>
+      <div class="rps-score-num" id="rpsYouScore">0</div>
+    </div>
+    <div class="rps-vs">VS</div>
+    <div class="rps-score cpu">
+      <label>AI</label>
+      <div class="rps-score-num" id="rpsCpuScore">0</div>
+    </div>
+  </section>
+
+  <section class="rps-arena" aria-label="Round arena">
+    <div class="rps-move-card you" id="rpsYouCard">
+      <span class="rps-card-label">YOU</span>
+      <div class="rps-move-icon" id="rpsYouIcon">?</div>
+      <b class="rps-move-name" id="rpsYouName">READY</b>
+    </div>
+    <div class="rps-round-result" id="rpsResult" aria-live="polite">Choose your move</div>
+    <div class="rps-move-card cpu" id="rpsCpuCard">
+      <span class="rps-card-label">AI</span>
+      <div class="rps-move-icon" id="rpsCpuIcon">?</div>
+      <b class="rps-move-name" id="rpsCpuName">WAITING</b>
+    </div>
+  </section>
+
+  <section class="rps-banner hidden" id="rpsMatchBanner" aria-live="polite">
+    <p id="rpsMatchText">YOU WIN THE MATCH</p>
+    <button class="btn primary big" id="rpsReplay" type="button">PLAY AGAIN</button>
+  </section>
+
+  <section class="rps-controls" aria-label="Choose your move">
+    <div class="rps-controls-head">
+      <h3>CHOOSE YOUR MOVE</h3>
+      <span>CAMERA OPTIONAL</span>
+    </div>
+    <div class="rps-buttons">
+      <button class="rps-btn" data-move="rock" type="button" aria-label="Play Rock">
+        <img src="assets/rps/rock.svg" alt="" />
+        <span>ROCK</span>
+        <small>FIST · GESTURE 0</small>
+      </button>
+      <button class="rps-btn" data-move="paper" type="button" aria-label="Play Paper">
+        <img src="assets/rps/paper.svg" alt="" />
+        <span>PAPER</span>
+        <small>OPEN HAND · GESTURE 5</small>
+      </button>
+      <button class="rps-btn" data-move="scissors" type="button" aria-label="Play Scissors">
+        <img src="assets/rps/scissors.svg" alt="" />
+        <span>SCISSORS</span>
+        <small>TWO FINGERS · GESTURE 2</small>
+      </button>
+    </div>
+
+    <div class="rps-cam-row">
+      <button id="btnRpsCamera" class="btn primary big rps-cam-btn" type="button">PLAY WITH CAMERA</button>
+    </div>
+    <div id="rpsHint" class="rps-hint hidden" role="status"></div>
+  </section>
+
+  <section id="rpsCamPanel" class="cam-panel rps-cam-panel hidden" aria-label="Camera mode">
+    <div class="cam-top">
+      <div class="cam-title">Camera Mode</div>
+      <button id="btnRpsCamBack" class="btn ghost small" type="button">Back to Buttons</button>
+    </div>
+    <div class="cam-body">
+      <div class="cam-video-wrap">
+        <video id="camVideo" playsinline muted></video>
+        <canvas id="camOverlay"></canvas>
+      </div>
+      <div class="cam-status">
+        <div id="camHandStatus" class="cam-line">Show your hand</div>
+        <div id="camGestureStatus" class="cam-line big">Seen: •</div>
+        <div class="cam-progress"><div id="camConfirmFill"></div></div>
+        <div id="camConfirmStatus" class="cam-line muted">Ready</div>
+        <div id="camError" class="cam-error hidden"></div>
+      </div>
+    </div>
+    <p class="rps-gesture-legend">ROCK = fist (0) · SCISSORS = two fingers (2) · PAPER = open hand (5)</p>
+  </section>
+
+  <p class="rps-rules">Rock beats Scissors · Scissors beats Paper · Paper beats Rock · Same move = Draw</p>
+</main>
+
+<footer class="brand-foot" aria-label="Site credit">
+  <p class="foot-dev">Developed by Sri mokshith Sai</p>
+  <p class="foot-privacy"><a class="privacy-link" href="privacy.html">Privacy Policy</a></p>
+</footer>
+
+<script src="js/gesture-spec.js"></script>
+<script src="js/hand-gestures.js"></script>
+<script src="js/camera-input.js"></script>
+<script src="js/rps-engine.js"></script>
+<script src="js/rps-app.js"></script>
+</body>
+</html>

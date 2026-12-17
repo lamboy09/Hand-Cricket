@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="#7df9ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Paper open hand">
+  <path d="M23 33V16a4.5 4.5 0 0 1 9 0v13"/>
+  <path d="M32 29V13a4.5 4.5 0 0 1 9 0v16"/>
+  <path d="M41 29V17a4.5 4.5 0 0 1 9 0v17"/>
+  <path d="M23 32l-6-6a4.5 4.5 0 0 0-7 5l9 17c2 4 6 6 11 6h8c7 0 12-5 12-12V31"/>
+</svg>
