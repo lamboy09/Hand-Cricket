@@ -1249,6 +1249,12 @@ def test_chopsticks_page_landing_and_routes_wiring():
                    "chopsticks-ai.js", "chopsticks-app.js"):
         assert f'src="js/{script}"' not in landing
 
+    # GitHub Pages entry point: root redirects into the frontend folder and
+    # .nojekyll keeps the static files untouched by Jekyll.
+    root_index = (REPO_ROOT / "index.html").read_text(encoding="utf-8")
+    assert "frontend/landing.html" in root_index
+    assert (REPO_ROOT / ".nojekyll").exists()
+
     # Hand Chopsticks is behind an in-development warning gate on the landing page.
     for gate_id in ("chopWarning", "chopWarningTitle", "chopWarningDesc",
                     "chopWarningBack", "chopWarningContinue"):
