@@ -524,13 +524,13 @@ APP_HARNESS = textwrap.dedent(r"""
     }
 
     const ids = ['chopPhase', 'chopTurn', 'chopPrompt', 'chopMessage', 'chopInvalid',
-      'chopP1', 'chopP2', 'chopResultBanner', 'chopResultText', 'btnChopNew',
-      'btnChopRestart', 'btnChopCamera', 'btnChopCamBack', 'chopCamPanel',
-      'chopCamStep', 'chopHistory'];
+      'chopThinking', 'chopP1', 'chopP2', 'chopResultBanner', 'chopResultText',
+      'btnChopNew', 'btnChopRestart', 'btnChopCamera', 'btnChopCamBack',
+      'chopCamPanel', 'chopCamStep', 'chopHistory'];
     const byId = {};
     ids.forEach((id) => {
-      const initial = (id === 'chopResultBanner' || id === 'chopCamPanel' || id === 'chopInvalid')
-        ? ['hidden'] : [];
+      const initial = (id === 'chopResultBanner' || id === 'chopCamPanel' ||
+        id === 'chopInvalid' || id === 'chopThinking') ? ['hidden'] : [];
       byId[id] = makeEl(id, initial);
     });
     const hands = [
@@ -556,6 +556,22 @@ APP_HARNESS = textwrap.dedent(r"""
       isActive() { return this.active; },
     };
 
+    // Fake timers make the AI thinking delay deterministic in tests.
+    let timerSeq = 0;
+    const timers = new Map();
+    function fakeSetTimeout(fn, delay) {
+      timerSeq += 1;
+      timers.set(timerSeq, { fn, delay });
+      return timerSeq;
+    }
+    function fakeClearTimeout(id) { timers.delete(id); }
+    function pendingTimers() { return timers.size; }
+    function runTimers() {
+      const list = Array.from(timers.values());
+      timers.clear();
+      list.forEach((t) => t.fn());
+    }
+
     const sandbox = {
       window: {
         addEventListener(t, fn) { (winListeners[t] = winListeners[t] || []).push(fn); },
@@ -563,153 +579,156 @@ APP_HARNESS = textwrap.dedent(r"""
       },
       document,
       console,
-      setTimeout,
-      clearTimeout,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
     };
     sandbox.window.document = document;
     vm.createContext(sandbox);
     vm.runInContext(fs.readFileSync('frontend/js/gesture-spec.js', 'utf8'), sandbox);
     vm.runInContext(fs.readFileSync('frontend/js/hand-gestures.js', 'utf8'), sandbox);
     vm.runInContext(fs.readFileSync('frontend/js/chopsticks-engine.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-ai.js', 'utf8'), sandbox);
     vm.runInContext(fs.readFileSync('frontend/js/chopsticks-gesture.js', 'utf8'), sandbox);
     vm.runInContext(fs.readFileSync('frontend/js/chopsticks-app.js', 'utf8'), sandbox);
 
     const hand = (p, i) => byId['chop' + p.toUpperCase() + 'H' + i];
     const clickHand = (p, i) => hand(p, i).click();
     const cls = (el, c) => el.classList.contains(c);
-    const counts = () => [0, 1].map((i) => [
-      hand('p1', i)._count.textContent, hand('p2', i)._count.textContent,
-    ]);
+    const activeDom = (p) => [0, 1].filter((i) => cls(hand(p, i), 'active'));
     const EXACT = 'Invalid Hand Gesture. Please show a clear hand.';
+
+    function playMatch(policy) {
+      let guard = 0;
+      while (cls(byId.chopResultBanner, 'hidden') && guard < 60) {
+        guard += 1;
+        const p1a = activeDom('p1');
+        const p2a = activeDom('p2');
+        const [a, t] = policy(p1a, p2a);
+        clickHand('p1', a);
+        clickHand('p2', t);
+        if (cls(byId.chopResultBanner, 'hidden')) {
+          if (pendingTimers() !== 1) throw new Error('expected one AI timer');
+          runTimers();
+        }
+      }
+      return guard;
+    }
 
     (async () => {
       (docListeners['DOMContentLoaded'] || []).forEach((fn) => fn({}));
       await Promise.resolve();
 
-      check('initial-turn', byId.chopPhase.textContent === 'P1 TURN'
-        && byId.chopTurn.textContent === "PLAYER 1'S TURN"
-        && byId.chopPrompt.textContent.includes('PLAYER 1: select one of your active hands.'));
+      check('initial-turn', byId.chopPhase.textContent === 'YOUR TURN'
+        && byId.chopTurn.textContent === 'YOUR TURN'
+        && byId.chopPrompt.textContent.includes('YOUR TURN: select one of your active hands.'));
+      check('initial-player-labels',
+        hand('p1', 0).attrs['aria-label'].startsWith('YOU HAND 1')
+        && hand('p2', 0).attrs['aria-label'].startsWith('AI HAND 1'));
       check('initial-hands', hands.every((h) => h._count.textContent === '1'
         && h._state.textContent === 'ACTIVE' && cls(h, 'active')
         && !cls(h, 'eliminated') && cls(h._pips[0], 'on')
         && !cls(h._pips[1], 'on') && !cls(h._pips[2], 'on') && !cls(h._pips[3], 'on')));
       check('initial-selectable', cls(hand('p1', 0), 'selectable')
         && cls(hand('p1', 1), 'selectable')
-        && !cls(hand('p2', 0), 'selectable') && !cls(hand('p2', 1), 'selectable'));
+        && !cls(hand('p2', 0), 'selectable') && !cls(hand('p2', 1), 'selectable')
+        && !cls(hand('p2', 0), 'targetable') && !cls(hand('p2', 1), 'targetable'));
+      check('initial-controls-enabled', hands.every((h) => h.disabled === false));
+      check('initial-thinking-hidden', cls(byId.chopThinking, 'hidden')
+        && !cls(byId.chopP2, 'thinking'));
       check('initial-camera-off', cam.startCalls.length === 0 && !cam.active);
       check('initial-history-empty', byId.chopHistory.children.length === 1
         && byId.chopHistory.children[0].textContent === 'No moves yet.');
       check('initial-banner-hidden', cls(byId.chopResultBanner, 'hidden'));
 
-      // Wrong player / wrong phase selections are rejected.
+      // AI hands cannot be selected as the human's attacker.
       clickHand('p2', 0);
-      check('wrong-player-rejected', byId.chopMessage.textContent.includes("It is PLAYER 1's turn")
+      check('wrong-player-rejected',
+        byId.chopMessage.textContent.includes('Select one of your own active hands first.')
         && !cls(hand('p2', 0), 'selected') && !cls(hand('p1', 0), 'selected'));
 
       clickHand('p1', 0);
       check('attacker-selected', cls(hand('p1', 0), 'selected')
         && !cls(hand('p1', 1), 'selected')
         && cls(hand('p2', 0), 'targetable') && cls(hand('p2', 1), 'targetable')
-        && byId.chopPrompt.textContent.includes('HAND 1'));
+        && byId.chopPrompt.textContent.includes('HAND 1')
+        && byId.chopPrompt.textContent.includes('active AI hand'));
       clickHand('p1', 1);
-      check('own-hand-not-target', byId.chopMessage.textContent.includes('Now tap one of PLAYER 2')
+      check('own-hand-not-target',
+        byId.chopMessage.textContent.includes("Now tap one of AI's active hands.")
         && cls(hand('p1', 0), 'selected') && hand('p1', 0)._count.textContent === '1');
       clickHand('p1', 0);
       check('selection-cancelled', !cls(hand('p1', 0), 'selected')
         && !cls(hand('p2', 0), 'targetable')
         && byId.chopMessage.textContent === 'Selection cleared.');
 
-      // Move 1: P1 H1 -> P2 H1.
+      // Human move 1: YOU HAND 1 -> AI HAND 1. AI starts thinking, not moving yet.
       clickHand('p1', 0);
       clickHand('p2', 0);
-      check('move1-ui', hand('p2', 0)._count.textContent === '2'
+      check('human-move-applied', hand('p2', 0)._count.textContent === '2'
         && cls(hand('p2', 0)._pips[0], 'on') && cls(hand('p2', 0)._pips[1], 'on')
         && !cls(hand('p2', 0)._pips[2], 'on')
-        && byId.chopPhase.textContent === 'P2 TURN'
-        && byId.chopTurn.textContent === "PLAYER 2'S TURN"
         && byId.chopHistory.children.length === 1
+        && byId.chopHistory.children[0].textContent.startsWith('#1  YOU HAND 1')
         && byId.chopHistory.children[0].textContent.includes('1 + 1 = 2')
-        && byId.chopMessage.textContent.includes('1 + 1 = 2'));
-      check('turn-switch-selectable', cls(hand('p2', 0), 'selectable')
-        && !cls(hand('p1', 0), 'selectable'));
+        && byId.chopMessage.textContent.includes('YOUR HAND 1 attacks AI HAND 1: 1 + 1 = 2.'));
+      check('ai-thinking-started', byId.chopPhase.textContent === 'AI TURN'
+        && byId.chopTurn.textContent === "AI'S TURN"
+        && byId.chopPrompt.textContent.includes('AI is choosing its next move')
+        && !cls(byId.chopThinking, 'hidden')
+        && cls(byId.chopP2, 'thinking') && cls(byId.chopP2, 'active-turn')
+        && hands.every((h) => h.disabled === true)
+        && pendingTimers() === 1
+        && byId.chopHistory.children.length === 1);
+      check('ai-think-delay-short', Array.from(timers.values())[0].delay > 0
+        && Array.from(timers.values())[0].delay <= 2000);
 
-      // Move 2: P2 H1(2) -> P1 H1 => P1 hand 3.
-      clickHand('p2', 0);
+      // Human controls are blocked while the AI is thinking.
       clickHand('p1', 0);
-      check('move2-ui', hand('p1', 0)._count.textContent === '3'
-        && byId.chopPhase.textContent === 'P1 TURN'
-        && byId.chopHistory.children.length === 2);
+      check('human-blocked-during-ai-thinking',
+        byId.chopMessage.textContent.includes('Wait for AI')
+        && !cls(hand('p1', 0), 'selected')
+        && byId.chopHistory.children.length === 1);
 
-      // Move 3: P1 H1(3) -> P2 H1(2) => 5 eliminated.
+      // Timer fires: AI moves automatically and returns control to the human.
+      runTimers();
+      const aiMsg = byId.chopMessage.textContent;
+      check('ai-move-applied', byId.chopHistory.children.length === 2
+        && byId.chopHistory.children[1].textContent.startsWith('#2  AI HAND')
+        && byId.chopHistory.children[1].textContent.includes('YOU HAND')
+        && byId.chopPhase.textContent === 'YOUR TURN'
+        && byId.chopTurn.textContent === 'YOUR TURN'
+        && byId.chopPrompt.textContent.includes('YOUR TURN')
+        && cls(byId.chopThinking, 'hidden')
+        && !cls(byId.chopP2, 'thinking')
+        && hands.every((h) => h.disabled === false)
+        && pendingTimers() === 0);
+      check('ai-move-message-shows-attacker-target-counts',
+        aiMsg.includes('AI HAND') && aiMsg.includes('attacks YOUR HAND')
+        && aiMsg.includes('+') && aiMsg.includes('='));
+      const aiAttackers = hands.filter((h) => cls(h, 'ai-attacker'));
+      const aiTargets = hands.filter((h) => cls(h, 'ai-target'));
+      check('ai-selection-highlight',
+        aiAttackers.length === 1 && aiAttackers[0].dataset.player === 'p2'
+        && aiTargets.length === 1 && aiTargets[0].dataset.player === 'p1');
+
+      // Starting the next human selection clears the AI move highlight.
       clickHand('p1', 0);
-      clickHand('p2', 0);
-      check('eliminated-hand-ui', hand('p2', 0)._count.textContent === '5'
-        && hand('p2', 0)._state.textContent === 'ELIMINATED'
-        && cls(hand('p2', 0), 'eliminated') && !cls(hand('p2', 0), 'active')
-        && !cls(hand('p2', 0)._pips[0], 'on') && !cls(hand('p2', 0)._pips[1], 'on')
-        && !cls(hand('p2', 0)._pips[2], 'on') && !cls(hand('p2', 0)._pips[3], 'on')
-        && byId.chopHistory.children[2].textContent.includes('ELIMINATED')
-        && byId.chopHistory.children[2].className.includes('eliminated-move')
-        && byId.chopPhase.textContent === 'P2 TURN'
-        && !cls(hand('p2', 0), 'selectable') && cls(hand('p2', 1), 'selectable'));
-
-      // Eliminated attacker rejected; active hand selected.
-      clickHand('p2', 0);
-      check('eliminated-attacker-ui', byId.chopMessage.textContent.includes('That hand is eliminated')
-        && byId.chopPhase.textContent === 'P2 TURN');
-      clickHand('p2', 1);
-      check('active-hand-selected', cls(hand('p2', 1), 'selected'));
-
-      // Move 4: P2 H2(1) -> P1 H1(3) => P1 hand 4.
+      check('human-selection-clears-ai-highlight',
+        hands.every((h) => !cls(h, 'ai-attacker') && !cls(h, 'ai-target'))
+        && cls(hand('p1', 0), 'selected'));
       clickHand('p1', 0);
-      check('move4-ui', hand('p1', 0)._count.textContent === '4'
-        && byId.chopPhase.textContent === 'P1 TURN'
-        && byId.chopHistory.children.length === 4);
 
-      // Eliminated target rejected during target step.
-      clickHand('p1', 0);
-      clickHand('p2', 0);
-      check('eliminated-target-ui', byId.chopMessage.textContent.includes('That hand is eliminated')
-        && cls(hand('p1', 0), 'selected') && hand('p2', 1)._count.textContent === '1');
-
-      // Move 5: P1 H1(4) -> P2 H2(1) => 5 eliminated, P1 wins.
-      clickHand('p2', 1);
-      check('win-ui', hand('p2', 1)._count.textContent === '5'
-        && cls(hand('p2', 1), 'eliminated')
-        && byId.chopPhase.textContent === 'GAME OVER'
-        && byId.chopTurn.textContent === 'PLAYER 1 WINS'
-        && !cls(byId.chopResultBanner, 'hidden')
-        && cls(byId.chopResultBanner, 'p1-win')
-        && byId.chopResultText.textContent === 'PLAYER 1 WINS!'
-        && byId.chopMessage.textContent.includes('PLAYER 1 wins!')
-        && byId.chopHistory.children.length === 5);
-      check('win-locks-hands', hands.every((h) => !cls(h, 'selectable')
-        && !cls(h, 'targetable') && !cls(h, 'selected')));
-      clickHand('p2', 1);
-      check('post-win-click-rejected', byId.chopMessage.textContent.includes('Game over')
-        && byId.chopHistory.children.length === 5);
-
-      // Restart resets game state and shows restart message.
+      // Restart resets state and wording.
       byId.btnChopRestart.click();
       check('restart-resets', hands.every((h) => h._count.textContent === '1'
         && h._state.textContent === 'ACTIVE' && !cls(h, 'eliminated'))
         && byId.chopHistory.children.length === 1
         && cls(byId.chopResultBanner, 'hidden')
-        && byId.chopPhase.textContent === 'P1 TURN'
-        && byId.chopMessage.textContent === 'Game restarted. Player 1 begins.');
+        && byId.chopPhase.textContent === 'YOUR TURN'
+        && byId.chopMessage.textContent === 'Game restarted. Your turn first.'
+        && pendingTimers() === 0);
 
-      // New Game resets after a move.
-      clickHand('p1', 0);
-      clickHand('p2', 0);
-      check('pre-new-game-move', hand('p2', 0)._count.textContent === '2');
-      byId.btnChopNew.click();
-      check('new-game-resets', hands.every((h) => h._count.textContent === '1')
-        && byId.chopHistory.children.length === 1
-        && cls(byId.chopResultBanner, 'hidden')
-        && byId.chopPhase.textContent === 'P1 TURN'
-        && byId.chopMessage.textContent === '');
-
-      // Camera mode: strict shared pipeline options and sink wiring.
+      // Camera mode: strict shared pipeline options, human-only gate, AI gating.
       byId.btnChopCamera.click();
       await Promise.resolve();
       check('camera-started', cam.startCalls.length === 1 && cam.active
@@ -720,13 +739,22 @@ APP_HARNESS = textwrap.dedent(r"""
         && typeof opts.isAccepting === 'function' && typeof opts.sink.provide === 'function');
       const badVal = opts.validate(null, 1);
       check('camera-validator-wired', !badVal.ok && badVal.message === EXACT);
-      check('camera-accepting-while-active', opts.isAccepting() === true);
+      check('camera-accepting-on-human-turn', opts.isAccepting() === true);
+      check('camera-input-enabled-on-human-turn', cam.enabled[cam.enabled.length - 1] === true);
 
       opts.sink.provide(1);
       check('camera-selects-attacker', cls(hand('p1', 0), 'selected'));
       opts.sink.provide(1);
-      check('camera-selects-target-and-moves', hand('p2', 0)._count.textContent === '2'
-        && byId.chopPhase.textContent === 'P2 TURN');
+      check('camera-human-move-applies', hand('p2', 0)._count.textContent === '2'
+        && byId.chopPhase.textContent === 'AI TURN'
+        && opts.isAccepting() === false
+        && cam.enabled[cam.enabled.length - 1] === false
+        && pendingTimers() === 1);
+      // Camera gestures are ignored while the AI thinks/plays.
+      opts.sink.provide(1);
+      check('camera-input-blocked-during-ai-turn',
+        byId.chopHistory.children.length === 1
+        && !cls(hand('p1', 0), 'selected'));
 
       opts.onInvalid('extra-fingers');
       check('camera-invalid-message', !cls(byId.chopInvalid, 'hidden')
@@ -735,18 +763,35 @@ APP_HARNESS = textwrap.dedent(r"""
       check('camera-invalid-cleared', cls(byId.chopInvalid, 'hidden')
         && byId.chopInvalid.textContent === '');
 
+      runTimers();
+      check('camera-ai-move-completes-and-reopens-input',
+        byId.chopHistory.children.length === 2
+        && byId.chopPhase.textContent === 'YOUR TURN'
+        && opts.isAccepting() === true
+        && cam.enabled[cam.enabled.length - 1] === true);
+
       byId.btnChopCamBack.click();
       check('camera-closed', cam.stopCalls === 1 && !cam.active
         && cls(byId.chopCamPanel, 'hidden') && !cls(byId.btnChopCamera, 'hidden')
         && cls(byId.chopInvalid, 'hidden'));
 
-      // New Game while camera open closes camera and resets.
+      // New Game while camera open and AI thinking closes camera, cancels timer, resets.
+      byId.btnChopNew.click();
       byId.btnChopCamera.click();
       await Promise.resolve();
       check('camera-reopened', cam.startCalls.length === 2 && !cls(byId.chopCamPanel, 'hidden'));
+      clickHand('p1', 0);
+      clickHand('p2', 0);
+      check('pre-new-game-ai-thinking', pendingTimers() === 1
+        && byId.chopHistory.children.length === 1);
       byId.btnChopNew.click();
-      check('new-game-closes-camera', cam.stopCalls === 2 && cls(byId.chopCamPanel, 'hidden')
-        && !cls(byId.btnChopCamera, 'hidden') && byId.chopPhase.textContent === 'P1 TURN');
+      check('new-game-cancels-ai-and-closes-camera',
+        cam.stopCalls === 2 && cls(byId.chopCamPanel, 'hidden')
+        && !cls(byId.btnChopCamera, 'hidden') && byId.chopPhase.textContent === 'YOUR TURN'
+        && pendingTimers() === 0 && byId.chopHistory.children.length === 1
+        && hands.every((h) => h._count.textContent === '1'));
+      runTimers();
+      check('cancelled-ai-never-moves', byId.chopHistory.children.length === 1);
 
       // Restart while camera open also closes camera and resets.
       byId.btnChopCamera.click();
@@ -756,16 +801,294 @@ APP_HARNESS = textwrap.dedent(r"""
       byId.btnChopRestart.click();
       check('restart-closes-camera', cam.stopCalls === 3 && cls(byId.chopCamPanel, 'hidden')
         && !cls(byId.btnChopCamera, 'hidden')
-        && byId.chopMessage.textContent === 'Game restarted. Player 1 begins.');
+        && byId.chopMessage.textContent === 'Game restarted. Your turn first.');
 
-      // Leaving the page stops camera resources.
+      // Leaving the page stops camera and cancels any pending AI turn.
       byId.btnChopCamera.click();
       await Promise.resolve();
+      clickHand('p1', 0);
+      clickHand('p2', 0);
+      check('pre-pagehide-ai-pending', pendingTimers() === 1);
       (winListeners['pagehide'] || []).forEach((fn) => fn({}));
-      check('pagehide-cleanup', cam.stopCalls === 4 && !cam.active);
+      check('pagehide-cleanup', cam.stopCalls === 4 && !cam.active
+        && pendingTimers() === 0);
+
+      // ---------- Complete matches through the real UI ----------
+      byId.btnChopRestart.click();
+      // Human strategy that beats this AI: first active attacker, first active target.
+      const humanWinMoves = playMatch((p1a, p2a) => [p1a[0], p2a[0]]);
+      const humanWinHist = Array.from(byId.chopHistory.children).map((li) => li.textContent);
+      check('complete-match-human-wins', humanWinMoves >= 3
+        && byId.chopResultText.textContent === 'YOU WIN!'
+        && cls(byId.chopResultBanner, 'p1-win')
+        && !cls(byId.chopResultBanner, 'p2-win')
+        && byId.chopPhase.textContent === 'GAME OVER'
+        && byId.chopTurn.textContent === 'YOU WIN'
+        && byId.chopMessage.textContent.includes('You win!')
+        && pendingTimers() === 0);
+      check('human-win-history-alternates-and-ends-on-human',
+        humanWinHist.length === humanWinMoves * 2 - 1
+        && humanWinHist.every((txt, i) =>
+          txt.startsWith('#' + (i + 1) + '  ' + (i % 2 === 0 ? 'YOU' : 'AI') + ' HAND'))
+        && humanWinHist[humanWinHist.length - 1].includes('YOU HAND'));
+      check('human-win-eliminated-both-ai-hands',
+        !cls(hand('p2', 0), 'active') && !cls(hand('p2', 1), 'active')
+        && cls(hand('p2', 0), 'eliminated') && cls(hand('p2', 1), 'eliminated'));
+      clickHand('p1', 0);
+      check('post-win-click-rejected',
+        byId.chopMessage.textContent.includes('Game over')
+        && byId.chopHistory.children.length === humanWinHist.length);
+
+      // AI-winning complete match: human uses a weak fixed policy (hand 2, target 1).
+      byId.btnChopNew.click();
+      const aiWinMoves = playMatch((p1a, p2a) =>
+        [p1a.includes(1) ? 1 : p1a[0], p2a.includes(0) ? 0 : p2a[0]]);
+      const aiWinHist = Array.from(byId.chopHistory.children).map((li) => li.textContent);
+      check('complete-match-ai-wins', aiWinMoves >= 3
+        && byId.chopResultText.textContent === 'AI WINS!'
+        && cls(byId.chopResultBanner, 'p2-win')
+        && !cls(byId.chopResultBanner, 'p1-win')
+        && byId.chopPhase.textContent === 'GAME OVER'
+        && byId.chopTurn.textContent === 'AI WINS'
+        && byId.chopMessage.textContent.includes('AI wins!')
+        && pendingTimers() === 0);
+      check('ai-win-history-alternates-and-ends-on-ai',
+        aiWinHist.length === aiWinMoves * 2
+        && aiWinHist.every((txt, i) =>
+          txt.startsWith('#' + (i + 1) + '  ' + (i % 2 === 0 ? 'YOU' : 'AI') + ' HAND'))
+        && aiWinHist[aiWinHist.length - 1].includes('AI HAND'));
+      check('ai-win-eliminated-both-human-hands',
+        !cls(hand('p1', 0), 'active') && !cls(hand('p1', 1), 'active')
+        && cls(hand('p1', 0), 'eliminated') && cls(hand('p1', 1), 'eliminated'));
 
       console.log(JSON.stringify(results));
     })().catch((e) => { console.error(e); process.exit(1); });
+""")
+
+
+AI_HARNESS = textwrap.dedent(r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const sandbox = { window: {}, console };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-engine.js', 'utf8'), sandbox);
+    vm.runInContext(fs.readFileSync('frontend/js/chopsticks-ai.js', 'utf8'), sandbox);
+    const E = sandbox.window.HCChopsticksEngine;
+    const AI = sandbox.window.HCChopsticksAI;
+    const results = [];
+    const check = (name, cond) => results.push([name, !!cond]);
+
+    function makeState(p1, p2, turn) {
+      const hands = (list) => list.map((n) => ({ count: n || 0, active: (n || 0) > 0 }));
+      return {
+        turn: turn || 'p2',
+        phase: 'select-attack',
+        selectedAttack: null,
+        winner: null,
+        hands: { p1: hands(p1), p2: hands(p2) },
+        history: [],
+        moveNumber: 0,
+      };
+    }
+
+    check('ai-identity', AI.AI_PLAYER === 'p2' && AI.HUMAN_PLAYER === 'p1'
+      && AI.SEARCH_DEPTH >= 4);
+
+    // Only acts on its own turn and only from the attack-selection phase.
+    check('ai-rejects-human-turn', !AI.chooseMove(makeState([1, 1], [1, 1], 'p1')).ok
+      && AI.chooseMove(makeState([1, 1], [1, 1], 'p1')).reason === 'not-ai-turn');
+    const over = makeState([0, 0], [1, 1], 'p2');
+    over.winner = 'p2';
+    over.phase = 'over';
+    check('ai-rejects-game-over', !AI.chooseMove(over).ok
+      && AI.chooseMove(over).reason === 'game-over');
+    const targetPhase = makeState([1, 1], [1, 1], 'p2');
+    targetPhase.phase = 'select-target';
+    targetPhase.selectedAttack = 0;
+    check('ai-rejects-wrong-phase', !AI.chooseMove(targetPhase).ok
+      && AI.chooseMove(targetPhase).reason === 'wrong-phase');
+
+    // Takes an immediate win when one exists.
+    const winState = makeState([1, 0], [4, 1], 'p2');
+    const winChoice = AI.chooseMove(winState);
+    check('ai-takes-immediate-win', winChoice.ok
+      && winChoice.attackerHand === 0 && winChoice.targetHand === 0
+      && winChoice.move.attackerPlayer === 'p2'
+      && winChoice.move.targetBefore === 1 && winChoice.move.attackerCount === 4
+      && winChoice.move.targetAfter === 5 && winChoice.move.eliminated === true
+      && winChoice.move.winner === 'p2'
+      && winChoice.state.winner === 'p2' && winChoice.state.phase === 'over'
+      && winChoice.state.history.length === 1);
+    check('ai-does-not-mutate-input', winState.history.length === 0
+      && winState.winner === null && winState.hands.p1[0].count === 1);
+
+    // Takes an immediate elimination even when it does not win immediately.
+    const elimChoice = AI.chooseMove(makeState([1, 1], [4, 1], 'p2'));
+    check('ai-takes-immediate-elimination', elimChoice.ok
+      && elimChoice.attackerHand === 0 && elimChoice.move.eliminated === true
+      && elimChoice.move.targetAfter === 5
+      && elimChoice.state.turn === 'p1' && elimChoice.state.winner === null
+      && elimChoice.state.history.length === 1);
+
+    // Only active hands can be chosen as attacker or target.
+    const onlyChoice = AI.chooseMove(makeState([0, 2], [0, 3], 'p2'));
+    check('ai-uses-only-active-hands', onlyChoice.ok
+      && onlyChoice.attackerHand === 1 && onlyChoice.targetHand === 1
+      && onlyChoice.move.attackerCount === 3 && onlyChoice.move.targetBefore === 2
+      && onlyChoice.move.targetAfter === 5 && onlyChoice.state.winner === 'p2');
+
+    // Defensive awareness: must not leave an immediate human winning reply.
+    const defenseState = makeState([1, 2], [0, 3], 'p2');
+    const defenseChoice = AI.chooseMove(defenseState);
+    const afterDefense = E.applyMove(defenseState, defenseChoice.attackerHand, defenseChoice.targetHand);
+    let humanCanWinNow = false;
+    if (afterDefense.ok && afterDefense.state.winner !== 'p2') {
+      for (const a of E.activeHands(afterDefense.state, 'p1')) {
+        for (const t of E.activeHands(afterDefense.state, 'p2')) {
+          const r = E.applyMove(afterDefense.state, a, t);
+          if (r.ok && r.state.winner === 'p1') humanCanWinNow = true;
+        }
+      }
+    }
+    check('ai-avoids-immediate-human-win', defenseChoice.ok
+      && defenseChoice.attackerHand === 1 && defenseChoice.targetHand === 1
+      && !humanCanWinNow);
+
+    // Deterministic: no random choice.
+    const d1 = AI.chooseMove(makeState([2, 3], [1, 4], 'p2'));
+    const d2 = AI.chooseMove(makeState([2, 3], [1, 4], 'p2'));
+    check('ai-deterministic', d1.ok && d2.ok
+      && d1.attackerHand === d2.attackerHand && d1.targetHand === d2.targetHand);
+
+    // Sampled states: every chosen move is legal and matches the shared engine.
+    const p2Patterns = [[1, 1], [2, 1], [4, 2], [0, 3], [3, 4], [4, 4]];
+    let sampled = 0;
+    let allLegal = true;
+    for (const a of [0, 1, 2, 3, 4]) {
+      for (const b of [0, 1, 2, 3, 4]) {
+        if (a === 0 && b === 0) continue;
+        for (const p2 of p2Patterns) {
+          const state = makeState([a, b], p2, 'p2');
+          const before = JSON.stringify(state);
+          const res = AI.chooseMove(state);
+          sampled += 1;
+          if (JSON.stringify(state) !== before) allLegal = false;
+          if (!res.ok) { allLegal = false; continue; }
+          if (![0, 1].includes(res.attackerHand) || ![0, 1].includes(res.targetHand)) {
+            allLegal = false; continue;
+          }
+          if (!state.hands.p2[res.attackerHand].active || !state.hands.p1[res.targetHand].active) {
+            allLegal = false; continue;
+          }
+          const expected = E.applyMove(state, res.attackerHand, res.targetHand);
+          if (!expected.ok || JSON.stringify(expected.state) !== JSON.stringify(res.state)) {
+            allLegal = false; continue;
+          }
+          if (res.state.history.length !== 1
+            || res.state.history[0].turn !== 'p2'
+            || res.state.history[0].attackerHand !== res.attackerHand
+            || res.state.history[0].targetHand !== res.targetHand) {
+            allLegal = false;
+          }
+        }
+      }
+    }
+    check('ai-legal-moves-sampled', sampled === 24 * p2Patterns.length && allLegal);
+
+    function simulate(humanPolicy) {
+      let g = E.createGame();
+      const log = [];
+      let aiTurns = 0;
+      while (!g.winner && g.moveNumber < 60) {
+        if (g.turn === 'p1') {
+          const p1a = E.activeHands(g, 'p1');
+          const p2a = E.activeHands(g, 'p2');
+          const [a, t] = humanPolicy(p1a, p2a, g);
+          const r = E.applyMove(g, a, t);
+          if (!r.ok) throw new Error('human policy made illegal move: ' + r.reason);
+          g = r.state;
+          log.push({ who: 'p1', outcome: r.outcome });
+        } else {
+          const before = g;
+          const choice = AI.chooseMove(g);
+          if (!choice.ok) throw new Error('AI failed: ' + choice.reason);
+          if (!before.hands.p2[choice.attackerHand].active
+            || !before.hands.p1[choice.targetHand].active) {
+            throw new Error('AI chose inactive hand');
+          }
+          const expected = E.applyMove(before, choice.attackerHand, choice.targetHand);
+          if (!expected.ok || JSON.stringify(expected.state) !== JSON.stringify(choice.state)) {
+            throw new Error('AI state diverged from engine rules');
+          }
+          if (choice.state.history.length !== before.history.length + 1
+            || choice.state.moveNumber !== before.moveNumber + 1) {
+            throw new Error('AI made an extra or missing move');
+          }
+          g = choice.state;
+          aiTurns += 1;
+          log.push({ who: 'p2', outcome: choice.move });
+        }
+      }
+      return { g, log, aiTurns };
+    }
+
+    function verifyAlternating(match) {
+      const hist = match.g.history;
+      if (hist.length !== match.log.length) return false;
+      for (let i = 0; i < hist.length; i += 1) {
+        const expectedTurn = i % 2 === 0 ? 'p1' : 'p2';
+        if (hist[i].turn !== expectedTurn) return false;
+        if (hist[i].move !== i + 1) return false;
+        if (match.log[i].who !== expectedTurn) return false;
+        if (match.log[i].outcome.targetAfter !== hist[i].targetAfter) return false;
+        if (match.log[i].outcome.eliminated !== hist[i].eliminated) return false;
+      }
+      return true;
+    }
+
+    // Complete match 1: human uses the stronger first-hand/first-hand strategy;
+    // the AI must lose through normal legal play.
+    const humanWin = simulate((p1a, p2a) => [p1a[0], p2a[0]]);
+    check('match-ai-can-lose', humanWin.g.winner === 'p1'
+      && humanWin.g.phase === 'over'
+      && humanWin.aiTurns >= 2
+      && humanWin.g.hands.p2.every((h) => !h.active)
+      && humanWin.g.hands.p1.some((h) => h.active)
+      && verifyAlternating(humanWin)
+      && humanWin.g.history.length === humanWin.aiTurns * 2 + 1);
+
+    // Complete match 2: human plays a weak fixed strategy; the AI must win.
+    const aiWin = simulate((p1a, p2a) =>
+      [p1a.includes(1) ? 1 : p1a[0], p2a.includes(0) ? 0 : p2a[0]]);
+    check('match-ai-can-win', aiWin.g.winner === 'p2'
+      && aiWin.g.phase === 'over'
+      && aiWin.aiTurns >= 2
+      && aiWin.g.hands.p1.every((h) => !h.active)
+      && aiWin.g.hands.p2.some((h) => h.active)
+      && verifyAlternating(aiWin)
+      && aiWin.g.history.length === aiWin.aiTurns * 2);
+
+    // AI never acts on a human turn.
+    let aiActedOnHumanTurn = false;
+    let probe = E.createGame();
+    for (let i = 0; i < 6 && !probe.winner; i += 1) {
+      if (probe.turn === 'p1') {
+        const r = AI.chooseMove(probe);
+        if (r.ok) aiActedOnHumanTurn = true;
+        const p1a = E.activeHands(probe, 'p1');
+        const p2a = E.activeHands(probe, 'p2');
+        const m = E.applyMove(probe, p1a[0], p2a[0]);
+        if (!m.ok) break;
+        probe = m.state;
+      } else {
+        const c = AI.chooseMove(probe);
+        if (!c.ok) break;
+        probe = c.state;
+      }
+    }
+    check('ai-never-acts-on-human-turn', !aiActedOnHumanTurn);
+
+    console.log(JSON.stringify(results));
 """)
 
 
@@ -794,6 +1117,10 @@ def test_chopsticks_camera_strict_mode_locks_and_releases():
     _run_node(CAMERA_HARNESS)
 
 
+def test_chopsticks_ai_strategy_rules_and_complete_matches():
+    _run_node(AI_HARNESS)
+
+
 def test_chopsticks_app_manual_and_camera_flow():
     _run_node(APP_HARNESS)
 
@@ -814,9 +1141,10 @@ def test_chopsticks_page_landing_and_routes_wiring():
     assert "THREE GAMES" in landing
     assert "<script" not in landing
 
-    # Chopsticks page reuses shared MediaPipe pipeline + independent engine/app.
+    # Chopsticks page reuses shared MediaPipe pipeline + independent engine/AI/app.
     for script in ("gesture-spec.js", "hand-gestures.js", "camera-input.js",
-                   "chopsticks-engine.js", "chopsticks-gesture.js", "chopsticks-app.js"):
+                   "chopsticks-engine.js", "chopsticks-ai.js",
+                   "chopsticks-gesture.js", "chopsticks-app.js"):
         assert f'src="js/{script}"' in chop
     for script in ("app.js", "game.js", "ai-engine.js", "input-provider.js",
                    "rps-engine.js", "rps-app.js"):
@@ -826,8 +1154,9 @@ def test_chopsticks_page_landing_and_routes_wiring():
 
     # Required DOM contract for app and camera-input.
     for dom_id in ("chopPhase", "chopTurn", "chopPrompt", "chopMessage", "chopInvalid",
-                   "chopP1", "chopP2", "chopP1H0", "chopP1H1", "chopP2H0", "chopP2H1",
-                   "chopResultBanner", "chopResultText", "btnChopNew", "btnChopRestart",
+                   "chopThinking", "chopP1", "chopP2", "chopP1H0", "chopP1H1",
+                   "chopP2H0", "chopP2H1", "chopResultBanner", "chopResultText",
+                   "btnChopNew", "btnChopRestart",
                    "btnChopCamera", "btnChopCamBack", "chopCamPanel", "chopCamStep",
                    "chopHistory", "camVideo", "camOverlay", "camError", "camHandStatus",
                    "camGestureStatus", "camConfirmStatus", "camConfirmFill"):
@@ -840,6 +1169,15 @@ def test_chopsticks_page_landing_and_routes_wiring():
     assert "Invalid Hand Gesture. Please show a clear hand." in chop
     assert "getUserMedia" not in chop
     assert "NEW GAME" in chop and "RESTART" in chop
+
+    # Player vs AI interface: YOU vs AI, no local multiplayer wording.
+    assert "<h2>YOU</h2>" in chop and "<h2>AI</h2>" in chop
+    assert "YOU VS AI" in chop
+    assert "PLAYER 1" not in chop and "PLAYER 2" not in chop
+    assert "LOCAL 2 PLAYER" not in chop and "TWO-PLAYER" not in chop
+    assert "PASS &amp; PLAY" not in landing and "PASS & PLAY" not in landing
+    assert "PLAYER VS AI" in landing and "VS AI" in landing
+    assert "local two-player" not in landing
 
     # Existing games are untouched in their script wiring.
     assert 'class="site-back" href="landing.html"' in rps
@@ -856,8 +1194,9 @@ def test_chopsticks_flask_routes_and_vercel_rewrite():
     page = client.get("/chopsticks.html")
     assert page.status_code == 200
     assert b"HAND CHOPSTICKS" in page.data
-    for path in ("/js/chopsticks-engine.js", "/js/chopsticks-gesture.js",
-                 "/js/chopsticks-app.js", "/css/platform.css"):
+    for path in ("/js/chopsticks-engine.js", "/js/chopsticks-ai.js",
+                 "/js/chopsticks-gesture.js", "/js/chopsticks-app.js",
+                 "/css/platform.css"):
         assert client.get(path).status_code == 200
     landing = client.get("/")
     assert b"chopsticks.html" in landing.data
